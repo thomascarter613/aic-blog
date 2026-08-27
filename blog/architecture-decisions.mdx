@@ -1,0 +1,81 @@
+---
+title: "Architecture Decisions That Shaped the Project"
+sidebarTitle: "Architecture"
+description: "A look at the key architectural choices made during development — from data layer design to service boundaries — and the reasoning behind each decision."
+---
+
+# Architecture Decisions That Shaped the Project
+
+Every non-trivial software project is the sum of its architectural decisions. Some of those decisions are made deliberately, after careful research and debate. Others are made at two in the morning under deadline pressure, with incomplete information and the best intentions. Both kinds live on in the codebase, shaping every feature added afterward.
+
+This post is a candid look at the most consequential architectural choices made during the development of this project — what options were on the table, what we chose, and why. Where we got it right, we'll explain the reasoning. Where the picture is more complicated, we'll say so.
+
+## Starting With the Big Picture
+
+Before writing a single line of production code, the team spent time mapping out the domain. What were the core entities? Where would load be concentrated? What did the access patterns look like? These early conversations set the stage for every decision that followed.
+
+The principle we kept returning to was *choose boring technology* — favor proven, well-understood tools over novel ones unless there's a compelling reason to deviate. That philosophy influenced almost every decision below.
+
+<AccordionGroup>
+  <Accordion title="Monolith vs. Microservices">
+    The microservices conversation comes up on almost every greenfield project, and this one was no different. The promise is compelling: independent deployability, technology flexibility, isolated fault domains. The reality for an early-stage project is usually higher operational complexity for limited gain.
+
+    We chose to start with a **modular monolith** — a single deployable unit with clearly defined internal module boundaries. Each domain area (users, billing, core product logic) lives in its own module with an explicit public interface. Modules are not allowed to reach into each other's internals.
+
+    This gave us the team-level isolation benefits of microservices without the distributed systems overhead. The monolith also made local development dramatically simpler: one process, one database, one log stream. As the product matured and load patterns became clearer, extracting services from the monolith became an option — and we've since extracted two — but we extracted them because it made sense, not because a diagram said we should.
+  </Accordion>
+
+  <Accordion title="Database Selection">
+    The data model had two distinct shapes: highly relational transactional data (users, accounts, permissions) and looser, semi-structured event and configuration data. A pure relational or pure document store would have meant compromises in one direction or the other.
+
+    We chose **PostgreSQL as the primary database**, with JSONB columns for semi-structured data where schema flexibility was genuinely needed. This gave us full ACID guarantees, mature tooling, excellent query planning, and the ability to index into JSON structures when necessary.
+
+    A separate **Redis** instance handles caching, rate limiting counters, and short-lived session state. This separation means the primary database isn't absorbing traffic that doesn't need durability.
+
+    What we avoided: adopting a secondary datastore for every use case that felt like a fit. The temptation to add Elasticsearch for search, a time-series database for metrics, and a graph database for relationships was real. Each would have introduced an operational burden. We built full-text search on PostgreSQL first, moved to Elasticsearch only when we hit the limits, and haven't needed the others yet.
+  </Accordion>
+
+  <Accordion title="API Design">
+    The external API needed to be stable, predictable, and easy to work with. After evaluating GraphQL and REST, the team settled on **REST with a consistent resource-oriented design** for the public API, and tRPC for internal service-to-service communication where TypeScript type safety could be shared end-to-end.
+
+    The guiding rules for the REST API were: use standard HTTP verbs correctly, return consistent error envelopes, version via URL prefix (`/v1/`), and never break a published contract without a deprecation cycle.
+
+    ```typescript
+    // Standard API response envelope used across all endpoints
+    type ApiResponse<T> =
+      | {
+          success: true;
+          data: T;
+          meta?: {
+            page: number;
+            totalPages: number;
+            totalCount: number;
+          };
+        }
+      | {
+          success: false;
+          error: {
+            code: string;       // machine-readable, e.g. "RESOURCE_NOT_FOUND"
+            message: string;    // human-readable description
+            details?: unknown;  // optional structured context
+          };
+        };
+    ```
+
+    Adopting this envelope early meant every client — internal dashboards, SDKs, third-party integrations — could rely on a single shape for both success and error responses. Adding this consistency retroactively would have been a painful migration.
+  </Accordion>
+
+  <Accordion title="Frontend / Backend Separation">
+    An early architectural question was how tightly coupled the frontend and backend should be. Server-side rendering offered simplicity and excellent initial load performance. A fully decoupled SPA offered richer interactivity and the ability to evolve the frontend independently.
+
+    The decision was a **hybrid approach using Next.js**: server-rendered pages for content that benefits from SEO and fast initial paint, with client-side hydration for interactive product surfaces. The API is treated as a first-class product — the frontend consumes the same REST API that external developers use, which keeps the contract honest and prevents the backend from accumulating UI-specific logic.
+
+    Deployment is separated: the frontend deploys independently of the API service. This means a UI bug can be fixed and shipped without touching the backend, and the teams can move at their own pace. The cost is that breaking API changes require coordinated deploys — a constraint that has, if anything, made us more disciplined about API versioning.
+  </Accordion>
+</AccordionGroup>
+
+## What We'd Tell Ourselves at the Start
+
+The decisions above worked out reasonably well, but they weren't all obvious in the moment. If there's a single thread connecting the good choices, it's this: **defer irreversible decisions as long as possible, and make reversible ones quickly**. The monolith was reversible — we could (and did) extract services later. Choosing a database is much harder to undo; we spent more time on that one upfront.
+
+Architecture is never finished. The decisions documented here represent a snapshot, and the codebase today reflects dozens of smaller choices made since. The value of writing them down isn't to declare them correct forever — it's to make it easier for future contributors to understand the reasoning and know when it's time to revisit it.

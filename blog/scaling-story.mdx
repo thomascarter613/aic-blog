@@ -1,0 +1,112 @@
+---
+title: "Scaling From Zero to Production: Our Story"
+sidebarTitle: "Scaling Story"
+description: "The journey from a single-server prototype to a production-ready system — covering load balancing, database sharding, async job queues, and observability."
+---
+
+Every production system starts somewhere embarrassing. Ours started as a single DigitalOcean droplet running a Node.js process, a Postgres database, and a Redis instance — all on the same $48/month virtual machine. That setup powered our first hundred customers. This is the story of what broke, when it broke, and how we built the system we have today.
+
+<Warning>
+  Premature scaling is one of the most common ways early engineering teams burn time and money. A single well-provisioned server can comfortably handle thousands of concurrent users. Resist the pull to "architect for scale" until you have real evidence of where your system is actually constrained. Complexity you add before you need it is complexity you'll be maintaining forever.
+</Warning>
+
+## The Journey, Milestone by Milestone
+
+<Steps>
+  <Step title="Everything on One Server (0–500 users)">
+    Our first architecture was intentionally boring: one application server, one Postgres instance, one Redis node — all on the same host. Deployments were `git pull && pm2 restart`. We could debug any production issue by SSH-ing into a single machine. This phase lasted longer than we expected, and we're glad it did. It taught us exactly where our real bottlenecks were before we spent a dollar on infrastructure.
+  </Step>
+  <Step title="Separating the Database (500–2,000 users)">
+    The first real pain point wasn't traffic — it was memory contention. The Postgres process and the Node app were fighting for RAM during peak hours, and our p99 latencies would spike as the OS swapped pages to disk. Moving Postgres to a dedicated RDS instance (db.t3.medium to start) gave each tier its own resources and let us tune them independently. This single change dropped our worst-case latency by 40% without any code changes.
+  </Step>
+  <Step title="Adding a Load Balancer and Multiple App Instances (2,000–10,000 users)">
+    With the database separated, the application server became the bottleneck. We put an AWS ALB in front of two EC2 instances running identical copies of the app. This also gave us zero-downtime deployments for the first time — drain one instance, deploy, bring it back, repeat. We made the app fully stateless at this stage, ensuring all session state lived in Redis rather than in-process memory.
+  </Step>
+  <Step title="Offloading Work to Async Job Queues (10,000+ users)">
+    Response times were good for simple reads, but write-heavy operations — sending emails, generating PDF exports, processing file uploads, syncing with third-party APIs — were blocking HTTP responses for seconds at a time. We introduced BullMQ (backed by Redis) as a job queue, moving every long-running side effect out of the request lifecycle and into background workers. This was one of the highest-leverage changes we made.
+  </Step>
+  <Step title="Read Replicas for Analytics Queries (scaling reads)">
+    Heavy reporting queries against our primary Postgres instance were causing lock contention and slowing down writes. We provisioned a read replica and routed all analytics and export queries to it. Our application code uses a simple database client abstraction with a `readOnly: true` flag to select the replica automatically. Primary write latency dropped by 30% overnight.
+  </Step>
+  <Step title="Observability: Logs, Metrics, and Traces">
+    By this stage, debugging production issues without structured tooling had become genuinely painful. We invested in three pillars: structured JSON logging shipped to Datadog, Prometheus metrics exposed from each service and visualised in Grafana, and distributed tracing with OpenTelemetry. We can now trace a single slow API request across the load balancer, app server, Postgres, and Redis in a single waterfall view.
+  </Step>
+</Steps>
+
+## Async Jobs in Practice
+
+The shift to async job processing deserves a closer look, because it changed how we think about API design. The pattern is simple: your HTTP handler enqueues a job and returns immediately with a `202 Accepted`. A background worker picks up the job, does the heavy lifting, and updates state that the client can poll or receive via webhook.
+
+```typescript
+// api/exports.ts — HTTP handler enqueues and returns immediately
+import { exportQueue } from "../queues/export-queue";
+
+export async function requestExport(req: Request, res: Response) {
+  const { orgId, reportType, dateRange } = req.body;
+
+  const job = await exportQueue.add("generate-report", {
+    orgId,
+    reportType,
+    dateRange,
+    requestedBy: req.user.id,
+  });
+
+  return res.status(202).json({
+    jobId: job.id,
+    statusUrl: `/api/v1/exports/${job.id}/status`,
+  });
+}
+
+// workers/export-worker.ts — runs in a separate process
+import { Worker } from "bullmq";
+import { generateReport } from "../services/report-generator";
+import { notifyUser } from "../services/notifications";
+
+const worker = new Worker("exports", async (job) => {
+  const { orgId, reportType, dateRange, requestedBy } = job.data;
+
+  // This might take 10–30 seconds — totally fine in a worker
+  const reportUrl = await generateReport({ orgId, reportType, dateRange });
+
+  await notifyUser(requestedBy, {
+    type: "export_ready",
+    reportUrl,
+  });
+}, { connection: redisConnection, concurrency: 5 });
+
+worker.on("failed", (job, err) => {
+  logger.error({ jobId: job?.id, err }, "Export job failed");
+});
+```
+
+BullMQ gives us automatic retries with exponential backoff, job deduplication, priority queues, and a web UI (Bull Board) for inspecting job state. Redis persistence means jobs survive application restarts.
+
+## Observability: You Can't Fix What You Can't See
+
+The single investment that paid off most disproportionately was structured logging — switching from `console.log("something happened")` to JSON logs with consistent fields:
+
+```json
+{
+  "level": "info",
+  "timestamp": "2024-03-15T14:23:01.342Z",
+  "requestId": "req_01hx9k...",
+  "userId": "usr_9f3a...",
+  "orgId": "org_2b7c...",
+  "method": "POST",
+  "path": "/api/v1/projects",
+  "statusCode": 201,
+  "durationMs": 87,
+  "dbQueryCount": 3
+}
+```
+
+Every log line carries enough context to reconstruct what happened without needing to correlate across multiple searches. When an alert fires at 3 AM, you want answers in seconds, not a treasure hunt.
+
+## Lessons for Teams Just Starting Out
+
+1. **Boring infrastructure is underrated.** Managed Postgres on RDS and a simple job queue solve 90% of scaling problems for most products. You don't need Kafka yet.
+2. **Make the app stateless early.** Moving session state into Redis on day one costs almost nothing and makes every future scaling step dramatically simpler.
+3. **Instrument before you need it.** Add structured logging and basic metrics from the start. Retrofitting observability into a busy production system is miserable.
+4. **Scale by removing work, not just adding hardware.** Caching, async queues, and read replicas reduce the work each component has to do. Adding more servers without addressing root causes just distributes the problem.
+
+Our infrastructure today would be unrecognisable to the team that deployed v1 to a single droplet. But each step was driven by a real constraint, measured carefully, and sized to solve the actual problem in front of us — not the hypothetical one three years away.

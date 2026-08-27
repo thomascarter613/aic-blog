@@ -1,0 +1,132 @@
+---
+title: "Week 1: Setting Up the Foundation"
+sidebarTitle: "Week 1"
+description: "The first week: bootstrapping the project, choosing the tech stack, setting up CI/CD, and getting the first endpoint live. Goals, wins, and early blockers."
+---
+
+# Week 1: Setting Up the Foundation
+
+We finally started. After weeks of planning in Notion and debating architecture in Slack threads that went nowhere, we committed to just building the thing. Week one was all about laying the groundwork — picking a stack we could live with, getting the repo into a state that didn't embarrass us, and shipping something, anything, to a real URL.
+
+Here's how it went.
+
+---
+
+## Goals for the Week
+
+Before writing a single line of code, we aligned on what "done" meant for week one:
+
+- Scaffold the project and push it to a shared repo
+- Agree on and lock in the tech stack
+- Implement a working REST API endpoint (even if it just returns `Hello, world`)
+- Get a basic CI pipeline running so we stop breaking each other's branches
+
+Simple goals. Turns out even simple goals have hidden complexity.
+
+---
+
+## What We Built
+
+<Steps>
+  <Step title="Monday — Stack Decision">
+    We spent most of Monday in a call hashing out the stack. The short version: we went with **Node.js + TypeScript + PostgreSQL**. The longer version involves a 40-message Slack thread about whether to use Go, which we are not linking here.
+
+    Key choices:
+    - **Runtime:** Node.js 20 (LTS) — the team already knows it well
+    - **Language:** TypeScript — non-negotiable at this point
+    - **Database:** PostgreSQL 16 — boring and reliable, exactly what we want
+    - **Framework:** Fastify over Express — benchmarks looked good and the plugin model is cleaner
+  </Step>
+
+  <Step title="Tuesday — Repo Setup and Project Scaffold">
+    We initialized the monorepo, configured `tsconfig.json`, set up ESLint and Prettier with a shared config, and added Husky pre-commit hooks. This took longer than it should have. It always does.
+
+    By end of day we had a repo that:
+    - Compiled TypeScript without errors
+    - Enforced consistent formatting on commit
+    - Had a `docker-compose.yml` that spun up a local Postgres instance
+  </Step>
+
+  <Step title="Wednesday — First Endpoint">
+    The first real milestone: a live HTTP endpoint. We kept it deliberately trivial — a health check route that returns the app version and a timestamp. But it forced us to wire up Fastify, validate that TypeScript compilation worked end-to-end, and confirm that the server actually ran in a Docker container.
+
+    ```typescript
+    // src/routes/health.ts
+    import { FastifyInstance } from "fastify";
+
+    export async function healthRoutes(app: FastifyInstance) {
+      app.get("/health", async (request, reply) => {
+        return reply.status(200).send({
+          status: "ok",
+          version: process.env.APP_VERSION ?? "0.0.1",
+          timestamp: new Date().toISOString(),
+        });
+      });
+    }
+    ```
+
+    Hitting `GET /health` and seeing that JSON in the terminal felt genuinely good. Small wins matter.
+  </Step>
+
+  <Step title="Thursday — CI Pipeline">
+    We wired up GitHub Actions with a basic pipeline: install dependencies, run the TypeScript compiler, run lint, run tests (there weren't any yet, but the step was there waiting). Pull requests now block merges if the build is red.
+
+    We also added a `CODEOWNERS` file and a PR template. Future us will appreciate the discipline.
+  </Step>
+
+  <Step title="Friday — Retro and Planning">
+    Wrapped up the week with a short retro. Wrote up blockers (see below), logged decisions in our ADR folder, and drafted the week-2 task list.
+  </Step>
+</Steps>
+
+---
+
+## Blockers
+
+**Environment setup took way longer than expected.** The `docker-compose` networking between the app container and the Postgres container had a subtle misconfiguration that caused the health check to fail silently. We lost about four hours on this. The fix was a one-line change to the `DATABASE_URL` host. Humbling.
+
+**The ORM debate.** We knew we needed an ORM or query builder and had a genuine disagreement about which one to use. The contenders were Prisma, Drizzle, and TypeORM. We debated this longer than we'd like to admit.
+
+<Note>
+  TypeORM got eliminated early — the decorator-based API doesn't play well with
+  strict TypeScript settings and the maintenance pace has slowed noticeably.
+  That narrowed it down to Prisma vs. Drizzle.
+</Note>
+
+---
+
+## Decisions Made
+
+<Accordion title="Decision: Prisma as our ORM">
+  We went with **Prisma**. The deciding factors:
+
+  - The schema file (`schema.prisma`) gives us a single source of truth for the data model that's easy to read in code review
+  - Migration tooling is mature and battle-tested
+  - The generated client has excellent TypeScript inference out of the box
+  - Most of the team had used it before, which matters for velocity in week one
+
+  Drizzle is genuinely compelling — especially the lighter runtime footprint and SQL-first approach — and we may revisit this decision if Prisma's generated queries become a bottleneck. For now, Prisma wins on familiarity and DX.
+</Accordion>
+
+<Accordion title="Decision: REST over GraphQL (for now)">
+  We chose to start with a RESTful API rather than GraphQL. The reasoning was straightforward: we don't yet know our query patterns well enough to design a good GraphQL schema, and REST is faster to iterate on when the data model is still shifting. We'll revisit once the shape of the product is clearer.
+</Accordion>
+
+---
+
+## Next Steps
+
+Week two is where things get more interesting. Our priorities:
+
+1. **Authentication** — implement JWT-based auth with access and refresh tokens
+2. **Data model** — define the core entities and run the first real migrations
+3. **First tests** — we have zero test coverage right now, which is already making us nervous
+
+<Tip>
+  If you're starting a new project and find yourself stuck in stack-decision
+  paralysis: timebox the debate to one day, write down the top two or three
+  contenders, pick the one your team knows best, and move on. You can always
+  migrate later. You cannot get those days back.
+</Tip>
+
+We're behind where we naively hoped to be, but ahead of where we probably should have expected to be. That feels about right for week one.

@@ -1,0 +1,153 @@
+---
+title: "Our Testing Strategy: From Unit Tests to E2E"
+sidebarTitle: "Testing Strategy"
+description: "How we built a testing pyramid covering unit tests, integration tests, and end-to-end tests — and the tools and patterns we rely on to keep quality high."
+---
+
+A codebase without tests is a codebase you're afraid to touch. We learned this the hard way during an early sprint when a "safe" refactor broke a billing calculation in a way that took three days and a lot of customer emails to uncover. Since then, we've invested deliberately in a layered testing strategy — one that gives us confidence to ship fast without shipping bugs.
+
+## The Testing Pyramid
+
+The classic testing pyramid is classic for a reason. It reflects the practical trade-offs between speed, cost, and confidence:
+
+- **Unit tests** sit at the base — cheap, fast, and plentiful. They validate discrete logic in complete isolation.
+- **Integration tests** sit in the middle — slower and fewer, but they confirm that components talk to each other correctly.
+- **End-to-end (E2E) tests** sit at the top — the most expensive to write and maintain, reserved for the flows that absolutely cannot break.
+
+Our current ratio is roughly **70% unit / 20% integration / 10% E2E**. That split isn't a law; it's a guideline we revisit when a layer starts causing more pain than protection.
+
+## Unit Tests: Locking Down Business Logic
+
+Unit tests are where we invest the most effort, and they pay the highest dividends. We target pure functions, domain models, and service classes — anything with branching logic or edge cases.
+
+<Tip>
+  Write the test before you write the implementation. Test-driven development (TDD) isn't just a quality technique — it's a design technique. Forcing yourself to call code that doesn't exist yet exposes awkward APIs before they're baked in, and the resulting code tends to be more modular and easier to reason about.
+</Tip>
+
+Here's an example unit test for a billing calculation service. The logic is isolated from the database and HTTP layer entirely by using a fake repository (more on test doubles below):
+
+```typescript
+// billing-calculator.test.ts
+import { describe, it, expect } from "vitest";
+import { BillingCalculator } from "../billing-calculator";
+import { FakeUsageRepository } from "./__fakes__/fake-usage-repository";
+
+describe("BillingCalculator", () => {
+  it("applies the 20% discount for annual plans", async () => {
+    const repo = new FakeUsageRepository({
+      seats: 10,
+      storageGb: 50,
+      planType: "annual",
+    });
+    const calculator = new BillingCalculator(repo);
+
+    const invoice = await calculator.calculate("org-abc", "2024-03");
+
+    expect(invoice.subtotal).toBe(500_00);          // $500.00 in cents
+    expect(invoice.discount).toBe(100_00);          // 20% discount
+    expect(invoice.total).toBe(400_00);             // $400.00
+  });
+
+  it("raises an error for unknown plan types", async () => {
+    const repo = new FakeUsageRepository({ planType: "enterprise-legacy" });
+    const calculator = new BillingCalculator(repo);
+
+    await expect(calculator.calculate("org-xyz", "2024-03"))
+      .rejects.toThrow("Unrecognized plan type: enterprise-legacy");
+  });
+});
+```
+
+### Test Doubles: Mocks, Stubs, and Fakes
+
+We deliberately distinguish between three flavours of test double:
+
+- **Stubs** return canned values. Use them when a collaborator's behaviour isn't the subject of the test.
+- **Mocks** assert that specific calls were made. Use them sparingly — over-mocking leads to tests that verify *how* code works rather than *what* it does.
+- **Fakes** are lightweight working implementations (like an in-memory repository). They're our preferred double because they let tests stay realistic without hitting real infrastructure.
+
+## Integration Tests: Trusting the Contracts
+
+Integration tests confirm that our service layer, HTTP handlers, and database schema all fit together. We run them against a real Postgres instance spun up via Docker Compose (or a GitHub Actions service container in CI).
+
+<Tabs>
+  <Tab title="TypeScript (Supertest)">
+    ```typescript
+    // projects.integration.test.ts
+    import request from "supertest";
+    import { app } from "../app";
+    import { seedDatabase, clearDatabase } from "./helpers/db";
+
+    beforeEach(async () => {
+      await clearDatabase();
+      await seedDatabase({ organisations: 1, projects: 3 });
+    });
+
+    it("GET /api/v1/projects returns projects for authenticated org", async () => {
+      const res = await request(app)
+        .get("/api/v1/projects")
+        .set("Authorization", `Bearer ${TEST_TOKEN}`)
+        .expect(200);
+
+      expect(res.body.data).toHaveLength(3);
+      expect(res.body.data[0]).toMatchObject({
+        id: expect.any(String),
+        name: expect.any(String),
+        createdAt: expect.any(String),
+      });
+    });
+    ```
+  </Tab>
+  <Tab title="Python (pytest)">
+    ```python
+    # test_projects.py
+    import pytest
+    from httpx import AsyncClient
+    from app.main import app
+    from tests.helpers import seed_database, clear_database
+
+    @pytest.fixture(autouse=True)
+    async def setup_db():
+        await clear_database()
+        await seed_database(organisations=1, projects=3)
+
+    @pytest.mark.asyncio
+    async def test_list_projects_returns_seeded_rows():
+        async with AsyncClient(app=app, base_url="http://test") as client:
+            response = await client.get(
+                "/api/v1/projects",
+                headers={"Authorization": f"Bearer {TEST_TOKEN}"},
+            )
+
+        assert response.status_code == 200
+        data = response.json()["data"]
+        assert len(data) == 3
+        assert all("id" in project for project in data)
+    ```
+  </Tab>
+</Tabs>
+
+Integration tests are the layer where we catch mismatches between our ORM model and the actual schema — the kind of mistake that unit tests with fakes can never surface.
+
+## End-to-End Tests: Protecting Critical Flows
+
+We use [Playwright](https://playwright.dev/) for E2E tests, running against a staging environment that mirrors production. We don't try to cover everything — just the flows where a bug has real business impact:
+
+- **User sign-up and onboarding**
+- **Project creation and first deployment**
+- **Billing checkout and plan upgrade**
+- **Team member invitation and permission enforcement**
+
+E2E tests are expensive to maintain, so we treat them as a curated list. Every time production sees a regression in a critical flow, we add an E2E test to catch it next time.
+
+## Coverage Goals and CI Integration
+
+We target **80% line coverage** as a floor, not a ceiling. Coverage below 80% on a new PR blocks merge. Coverage alone is a weak signal — you can hit 90% coverage and still miss the most important branches — but it's a cheap sanity check that pays for itself.
+
+Our CI pipeline (GitHub Actions) runs unit and integration tests on every push, and E2E tests on every merge to `main`. The full suite completes in under **8 minutes**, which is fast enough that developers don't habitually skip it.
+
+## What We'd Do Differently
+
+Looking back, we'd invest earlier in **contract testing** between our frontend and backend using a tool like [Pact](https://pact.io/). We still occasionally discover API shape mismatches in E2E tests — the most expensive possible place to find them. Contract tests would surface those issues at unit-test speed.
+
+Good tests aren't a tax on shipping speed. They're what make sustained speed possible.

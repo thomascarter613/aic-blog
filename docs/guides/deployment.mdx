@@ -1,0 +1,310 @@
+---
+title: "Deploy the API to Production"
+sidebarTitle: "Deployment"
+description: "A guide to deploying the API to production — from building the Docker image and running database migrations to health checks and rolling updates."
+---
+
+This guide covers deploying the API to a production environment using Docker. The same workflow applies whether you're deploying to a single VM, a container orchestrator like Kubernetes, or a managed container platform like AWS ECS, Google Cloud Run, or Railway.
+
+## Deployment Requirements
+
+Before deploying to production, ensure the following are in place:
+
+| Requirement | Details |
+|---|---|
+| **Docker** | 20.10+ installed on the host or available via your platform's build pipeline |
+| **PostgreSQL** | A managed, production-grade database (AWS RDS, Supabase, Neon, etc.) with backups enabled |
+| **Redis** | A managed Redis instance (Redis Cloud, Upstash, AWS ElastiCache) |
+| **Secrets management** | Environment variables injected at runtime — never baked into the image |
+| **Container registry** | Docker Hub, AWS ECR, GCR, or GitHub Container Registry to store and version images |
+| **TLS termination** | An upstream reverse proxy (nginx, Caddy, AWS ALB) handling HTTPS |
+
+<Tip>
+  For zero-downtime deployments, run at least **two container replicas** behind a load balancer. When deploying a new version, bring up the new containers and confirm they pass health checks before draining traffic from the old ones. Most container platforms (Kubernetes, ECS, Cloud Run) implement this rolling update strategy natively — set `minReadySeconds` (k8s) or `minimumHealthyPercent` (ECS) to enforce it. Never run migrations as part of container startup; always run them as a separate, pre-deployment job.
+</Tip>
+
+---
+
+## Deployment Steps
+
+<Steps>
+
+  <Step title="Build the Docker Image">
+
+    The repository includes a production-optimised multi-stage `Dockerfile` that produces a lean final image from a TypeScript build.
+
+    <CodeGroup>
+
+    ```bash Build locally
+    # Build and tag the image
+    docker build -t your-org/your-api:0.4.0 .
+    docker tag your-org/your-api:0.4.0 your-org/your-api:latest
+
+    # Verify the image was created
+    docker images | grep your-api
+    ```
+
+    ```bash Push to registry
+    # Log in to your container registry
+    docker login ghcr.io   # GitHub Container Registry example
+
+    # Push both the versioned and latest tags
+    docker push ghcr.io/your-org/your-api:0.4.0
+    docker push ghcr.io/your-org/your-api:latest
+    ```
+
+    ```bash Build for multiple platforms (CI)
+    # Build for both amd64 and arm64 (e.g., for Apple Silicon dev machines)
+    docker buildx build \
+      --platform linux/amd64,linux/arm64 \
+      -t ghcr.io/your-org/your-api:0.4.0 \
+      --push .
+    ```
+
+    </CodeGroup>
+
+    The multi-stage build compiles TypeScript in a `node:18-alpine` builder stage, then copies only the compiled `dist/` and `node_modules` (production deps only) into the final image — keeping the image size under 200 MB.
+
+  </Step>
+
+  <Step title="Set Production Environment Variables">
+
+    Production environment variables must **never** be baked into the Docker image. Inject them at runtime through your platform's secret management mechanism.
+
+    <CodeGroup>
+
+    ```bash Docker run (--env-file)
+    # Store secrets in a file that is NOT committed to git
+    cat > /etc/myapp/prod.env << 'EOF'
+    NODE_ENV=production
+    PORT=3000
+    DATABASE_URL=postgresql://app:secret@db.prod.example.com:5432/myapp
+    JWT_SECRET=<your-64-char-hex-secret>
+    ACCESS_TOKEN_EXPIRY=15m
+    REFRESH_TOKEN_EXPIRY=30d
+    REDIS_URL=rediss://default:secret@redis.prod.example.com:6380
+    CACHE_TTL_SECONDS=300
+    LOG_LEVEL=info
+    CORS_ORIGINS=https://app.example.com
+    EOF
+
+    chmod 600 /etc/myapp/prod.env
+    ```
+
+    ```yaml Docker Compose (production)
+    # docker-compose.prod.yml
+    services:
+      api:
+        image: ghcr.io/your-org/your-api:0.4.0
+        env_file:
+          - /etc/myapp/prod.env
+        ports:
+          - "3000:3000"
+        restart: unless-stopped
+        healthcheck:
+          test: ["CMD", "curl", "-f", "http://localhost:3000/health"]
+          interval: 30s
+          timeout: 5s
+          retries: 3
+          start_period: 10s
+    ```
+
+    ```bash Kubernetes secret
+    # Create a k8s Secret from a .env file
+    kubectl create secret generic api-secrets \
+      --from-env-file=/etc/myapp/prod.env \
+      --namespace=production
+
+    # Reference in your Deployment spec:
+    # envFrom:
+    #   - secretRef:
+    #       name: api-secrets
+    ```
+
+    </CodeGroup>
+
+  </Step>
+
+  <Step title="Run Database Migrations">
+
+    Always run migrations as a **pre-deployment step**, before starting new application containers. This ensures the schema is ready before any new code tries to use it.
+
+    <CodeGroup>
+
+    ```bash Direct Docker run
+    docker run --rm \
+      --env-file /etc/myapp/prod.env \
+      ghcr.io/your-org/your-api:0.4.0 \
+      npm run migrate
+    ```
+
+    ```bash Kubernetes Job
+    kubectl apply -f - <<EOF
+    apiVersion: batch/v1
+    kind: Job
+    metadata:
+      name: api-migrate-0-4-0
+      namespace: production
+    spec:
+      template:
+        spec:
+          containers:
+          - name: migrate
+            image: ghcr.io/your-org/your-api:0.4.0
+            command: ["npm", "run", "migrate"]
+            envFrom:
+            - secretRef:
+                name: api-secrets
+          restartPolicy: Never
+    EOF
+
+    # Wait for the Job to complete before rolling out the Deployment
+    kubectl wait --for=condition=complete job/api-migrate-0-4-0 -n production --timeout=120s
+    ```
+
+    </CodeGroup>
+
+    The migration command (`prisma migrate deploy`) is idempotent — running it multiple times is safe. It only applies migrations that haven't been applied yet.
+
+  </Step>
+
+  <Step title="Start the Container">
+
+    With the schema up to date, start (or roll out) the application container:
+
+    <CodeGroup>
+
+    ```bash Docker run
+    docker run -d \
+      --name api \
+      --env-file /etc/myapp/prod.env \
+      -p 3000:3000 \
+      --restart unless-stopped \
+      ghcr.io/your-org/your-api:0.4.0
+    ```
+
+    ```bash Docker Compose
+    docker compose -f docker-compose.prod.yml up -d --pull always
+    ```
+
+    ```bash Kubernetes rollout
+    # Update the image tag in your Deployment
+    kubectl set image deployment/api \
+      api=ghcr.io/your-org/your-api:0.4.0 \
+      -n production
+
+    # Monitor the rolling update
+    kubectl rollout status deployment/api -n production
+    ```
+
+    </CodeGroup>
+
+  </Step>
+
+  <Step title="Verify the Health Endpoint">
+
+    Once the container is running, confirm the deployment succeeded by polling the `/health` endpoint:
+
+    <CodeGroup>
+
+    ```bash curl
+    curl -s https://api.example.com/health | jq .
+    ```
+
+    ```bash wget
+    wget -qO- https://api.example.com/health
+    ```
+
+    </CodeGroup>
+
+    A successful deployment returns HTTP `200` with a JSON body:
+
+    ```json
+    {
+      "status": "ok",
+      "version": "0.4.0",
+      "services": {
+        "database": "connected",
+        "cache": "connected"
+      },
+      "uptime": 12.47
+    }
+    ```
+
+    If `status` is anything other than `"ok"`, or if either service shows `"disconnected"`, check the container logs:
+
+    ```bash
+    docker logs api --tail 100
+    # or
+    kubectl logs -l app=api -n production --tail=100
+    ```
+
+  </Step>
+
+</Steps>
+
+---
+
+## Health Endpoint Reference
+
+<Note>
+  The `/health` endpoint is unauthenticated and always returns HTTP `200` when the process is alive, even if a downstream dependency is degraded. Load balancers and container orchestrators should use this endpoint for liveness probes.
+
+  For readiness probes (i.e., "is the container ready to serve traffic?"), use `/health/ready` — this returns HTTP `200` only when **both** the database and Redis connections are verified healthy. If either service is unreachable, `/health/ready` returns HTTP `503 Service Unavailable`, which will cause the orchestrator to withhold traffic from that container until it recovers.
+
+  **Response schema:**
+
+  | Field | Type | Description |
+  |---|---|---|
+  | `status` | `"ok"` \| `"degraded"` | Overall health status |
+  | `version` | string | Running application version from `package.json` |
+  | `services.database` | `"connected"` \| `"disconnected"` | PostgreSQL ping result |
+  | `services.cache` | `"connected"` \| `"disconnected"` | Redis ping result |
+  | `uptime` | number | Process uptime in seconds |
+</Note>
+
+---
+
+## CI/CD Pipeline Example
+
+A minimal GitHub Actions workflow that builds, migrates, and deploys on every push to `main`:
+
+```yaml .github/workflows/deploy.yml
+name: Deploy to Production
+
+on:
+  push:
+    branches: [main]
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push image
+        uses: docker/build-push-action@v5
+        with:
+          push: true
+          tags: ghcr.io/${{ github.repository }}:${{ github.sha }}
+
+      - name: Run migrations
+        run: |
+          docker run --rm \
+            -e DATABASE_URL="${{ secrets.DATABASE_URL }}" \
+            ghcr.io/${{ github.repository }}:${{ github.sha }} \
+            npm run migrate
+
+      - name: Deploy (rolling update)
+        run: |
+          # Replace with your platform's deploy command
+          # e.g., kubectl set image / railway up / ecs update-service
+          echo "Deploy step — customise for your platform"
+```

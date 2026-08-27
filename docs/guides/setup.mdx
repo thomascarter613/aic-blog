@@ -1,0 +1,254 @@
+---
+title: "Local Development Setup Guide"
+sidebarTitle: "Setup"
+description: "Set up the project locally for development — installing dependencies, configuring environment variables, running migrations, and starting the dev server."
+---
+
+This guide walks you through getting the API running on your local machine from scratch. By the end, you'll have a fully functional development environment with a live database, cache layer, and hot-reloading dev server.
+
+<Note>
+  Prefer containers? A `docker-compose.yml` is included in the repository root that spins up PostgreSQL, Redis, and the API server together. Run `docker compose up` to skip the manual steps below and go straight to a running stack. You'll still want to review the environment variable configuration in Step 3.
+</Note>
+
+## Prerequisites
+
+Before you begin, make sure the following are installed on your machine:
+
+| Requirement | Minimum Version | Notes |
+|---|---|---|
+| Node.js | 18.x | Use [nvm](https://github.com/nvm-sh/nvm) to manage versions |
+| PostgreSQL | 14.x | Local install or a managed cloud instance |
+| Redis | 6.x | Local install or Redis Cloud free tier |
+| npm | 9.x | Bundled with Node.js 18+ |
+| Git | Any recent | Required for cloning the repository |
+
+<Steps>
+
+  <Step title="Install Prerequisites">
+
+    Verify your installed versions before continuing:
+
+    ```bash
+    node --version   # Should print v18.x.x or higher
+    psql --version   # Should print psql (PostgreSQL) 14.x or higher
+    redis-cli --version  # Should print redis-cli 6.x or higher
+    npm --version    # Should print 9.x or higher
+    ```
+
+    **Install Node.js 18+ via nvm (recommended):**
+
+    ```bash
+    # Install nvm
+    curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.39.7/install.sh | bash
+
+    # Reload shell, then install and use Node 18
+    nvm install 18
+    nvm use 18
+    nvm alias default 18
+    ```
+
+    **Install PostgreSQL (macOS with Homebrew):**
+
+    ```bash
+    brew install postgresql@14
+    brew services start postgresql@14
+    ```
+
+    **Install Redis (macOS with Homebrew):**
+
+    ```bash
+    brew install redis
+    brew services start redis
+    ```
+
+    For Linux installation, refer to the [PostgreSQL Linux downloads](https://www.postgresql.org/download/linux/) and [Redis quickstart](https://redis.io/docs/getting-started/) pages.
+
+  </Step>
+
+  <Step title="Clone the Repository and Install Dependencies">
+
+    Clone the repository and install all Node.js dependencies via npm:
+
+    ```bash
+    # Clone the repository
+    git clone https://github.com/your-org/your-api.git
+    cd your-api
+
+    # Install all dependencies (including devDependencies)
+    npm install
+    ```
+
+    This installs everything listed in `package.json` — the runtime dependencies (Express, Prisma, ioredis, jsonwebtoken, etc.) and development tools (TypeScript, ts-node, nodemon, Jest).
+
+    After installation, confirm the project structure looks correct:
+
+    ```bash
+    ls -la
+    # You should see: src/  prisma/  .env.example  package.json  tsconfig.json
+    ```
+
+  </Step>
+
+  <Step title="Configure Environment Variables">
+
+    The project ships with an `.env.example` file that lists every required and optional variable. Copy it to create your local `.env` file:
+
+    ```bash
+    cp .env.example .env
+    ```
+
+    Open `.env` in your editor and fill in the values for your local setup. At minimum, you must set:
+
+    ```bash .env
+    # ─── Database ────────────────────────────────────────────────────────────────
+    # Full PostgreSQL connection string.
+    # Format: postgresql://USER:PASSWORD@HOST:PORT/DATABASE
+    DATABASE_URL="postgresql://postgres:yourpassword@localhost:5432/myapp_dev"
+
+    # ─── Authentication ───────────────────────────────────────────────────────────
+    # A long, random string used to sign JWT tokens.
+    # Generate one with: node -e "console.log(require('crypto').randomBytes(64).toString('hex'))"
+    JWT_SECRET="replace-with-a-long-random-secret-string"
+
+    # How long access tokens are valid (e.g. 15m, 1h, 7d)
+    ACCESS_TOKEN_EXPIRY="15m"
+
+    # How long refresh tokens are valid
+    REFRESH_TOKEN_EXPIRY="30d"
+
+    # ─── Cache ────────────────────────────────────────────────────────────────────
+    # Redis connection URL. Default local instance:
+    REDIS_URL="redis://localhost:6379"
+
+    # ─── Server ───────────────────────────────────────────────────────────────────
+    PORT=3000
+    NODE_ENV="development"
+    LOG_LEVEL="debug"
+    ```
+
+    **Create the local PostgreSQL database:**
+
+    ```bash
+    # Connect as your postgres superuser and create the dev database
+    psql -U postgres -c "CREATE DATABASE myapp_dev;"
+    ```
+
+    **Generate a secure `JWT_SECRET`:**
+
+    ```bash
+    node -e "console.log(require('crypto').randomBytes(64).toString('hex'))"
+    # Copy the output into your .env file
+    ```
+
+  </Step>
+
+  <Step title="Run Database Migrations">
+
+    With your `DATABASE_URL` set, apply all Prisma migrations to initialize the database schema:
+
+    ```bash
+    npm run migrate
+    ```
+
+    Under the hood this runs `prisma migrate deploy`, which applies every pending migration in the `prisma/migrations/` directory in order.
+
+    You should see output like:
+
+    ```
+    Applying migration `20240101_init`
+    Applying migration `20240215_add_refresh_tokens`
+    Applying migration `20240310_add_items_table`
+
+    The following migration(s) have been applied:
+    ✔ 3 migrations applied successfully.
+    ```
+
+    Optionally, seed the database with sample data for development:
+
+    ```bash
+    npm run seed
+    # Inserts demo users, items, and other fixture data
+    ```
+
+    To inspect the database schema visually, open Prisma Studio:
+
+    ```bash
+    npx prisma studio
+    # Opens a browser-based GUI at http://localhost:5555
+    ```
+
+  </Step>
+
+  <Step title="Start the Development Server">
+
+    Start the API in development mode with hot-reloading enabled:
+
+    ```bash
+    npm run dev
+    ```
+
+    You'll see output similar to:
+
+    ```
+    [nodemon] starting `ts-node src/index.ts`
+    ✔ Database connection established
+    ✔ Redis connection established
+    🚀 Server listening on http://localhost:3000
+    ```
+
+    **Verify the server is running** by hitting the health endpoint:
+
+    ```bash
+    curl http://localhost:3000/health
+    ```
+
+    Expected response:
+
+    ```json
+    {
+      "status": "ok",
+      "version": "0.4.0",
+      "services": {
+        "database": "connected",
+        "cache": "connected"
+      },
+      "uptime": 3.14
+    }
+    ```
+
+    If you see `"status": "ok"` with both services connected, your local environment is ready. Any changes to files in `src/` will automatically restart the server via nodemon.
+
+  </Step>
+
+</Steps>
+
+## Useful Development Scripts
+
+Once the server is running, these npm scripts cover the most common development tasks:
+
+```bash
+npm run dev          # Start server with hot-reload (nodemon + ts-node)
+npm run build        # Compile TypeScript to dist/
+npm run start        # Run the compiled build (production mode)
+npm run migrate      # Apply pending database migrations
+npm run migrate:dev  # Create a new migration from schema changes
+npm run seed         # Seed the database with sample data
+npm run test         # Run the Jest test suite
+npm run test:watch   # Run tests in watch mode
+npm run lint         # Run ESLint across src/
+npm run typecheck    # Run tsc without emitting (type-check only)
+```
+
+## Troubleshooting
+
+**`ECONNREFUSED` on database connection:**
+PostgreSQL isn't running or the `DATABASE_URL` is incorrect. Verify with `pg_isready -h localhost -p 5432`.
+
+**`ECONNREFUSED` on Redis connection:**
+Redis isn't running. Check with `redis-cli ping` — you should get `PONG`.
+
+**`Error: Cannot find module '...'`:**
+Run `npm install` again. A dependency may be missing or the `node_modules` directory may be corrupted.
+
+**Port 3000 already in use:**
+Change the `PORT` in your `.env` file or kill the conflicting process with `lsof -ti:3000 | kill`.

@@ -1,0 +1,99 @@
+{
+  "projectType": "general",
+  "projectName": "Engineering Blog",
+  "projectDescription": "An engineering blog featuring in-depth articles, an ongoing engineering journal, and documentation for the project being built.",
+  "theme": "willow",
+  "primaryColor": "#ef7025",
+  "lightColor": "#eec9bc",
+  "darkColor": "#4fa1ab",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Blog",
+        "groups": [
+          {
+            "group": "Featured",
+            "pages": [
+              "blog/index",
+              "blog/architecture-decisions",
+              "blog/lessons-learned"
+            ]
+          },
+          {
+            "group": "Deep Dives",
+            "pages": [
+              "blog/performance",
+              "blog/testing-strategy",
+              "blog/scaling-story"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "Engineering Log",
+        "groups": [
+          {
+            "group": "Overview",
+            "pages": [
+              "journal/index",
+              "journal/how-to-read"
+            ]
+          },
+          {
+            "group": "Entries",
+            "pages": [
+              "journal/week-1",
+              "journal/week-2",
+              "journal/week-3",
+              "journal/week-4"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "Project Docs",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "docs/introduction",
+              "docs/quickstart",
+              "docs/architecture"
+            ]
+          },
+          {
+            "group": "Core Concepts",
+            "pages": [
+              "docs/concepts",
+              "docs/data-model",
+              "docs/key-workflows"
+            ]
+          },
+          {
+            "group": "Guides",
+            "pages": [
+              "docs/guides/setup",
+              "docs/guides/configuration",
+              "docs/guides/deployment"
+            ]
+          },
+          {
+            "group": "Reference",
+            "pages": [
+              "docs/api-reference",
+              "docs/changelog"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Engineering blog articles covering technical decisions and learnings",
+    "Chronological engineering journal tracking project progress week by week",
+    "Project documentation including architecture, concepts, and guides",
+    "Deep-dive posts on performance, testing, and scaling",
+    "Changelog and API reference for the project being documented"
+  ],
+  "publicApiSurface": []
+}

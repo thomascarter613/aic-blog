@@ -1,0 +1,525 @@
+---
+title: "Key Workflows: Common Integration Patterns"
+sidebarTitle: "Key Workflows"
+description: "Step-by-step walkthroughs of the most common integration workflows — from user registration and login to creating, reading, and managing resources."
+---
+
+## Overview
+
+This page walks through the three most common end-to-end integration scenarios. Each workflow maps to a real sequence of API calls you'll make in a production integration. Code examples are shown in both `curl` and JavaScript (using `fetch`) so you can adapt them to your environment.
+
+---
+
+## Workflow 1: User Registration and Login
+
+This workflow covers the full authentication lifecycle for a new user: registration, login, and first authenticated request.
+
+<Steps>
+
+<Step title="Register a New User">
+
+Send a `POST` to `/v1/auth/register` with the user's email, name, and password. Passwords must be at least 12 characters.
+
+<CodeGroup>
+
+```bash curl
+curl -s -X POST https://api.example.com/v1/auth/register \
+  -H "Content-Type: application/json" \
+  -d '{
+    "email": "alex@example.com",
+    "name": "Alex Johnson",
+    "password": "correct-horse-battery-staple"
+  }' | jq
+```
+
+```javascript JavaScript
+const response = await fetch("https://api.example.com/v1/auth/register", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({
+    email: "alex@example.com",
+    name: "Alex Johnson",
+    password: "correct-horse-battery-staple",
+  }),
+});
+
+const { data } = await response.json();
+console.log(data.user.id); // "usr_01HXYZABCDEFGHIJ"
+```
+
+</CodeGroup>
+
+**Response:**
+
+```json
+{
+  "data": {
+    "user": {
+      "id": "usr_01HXYZABCDEFGHIJ",
+      "email": "alex@example.com",
+      "name": "Alex Johnson",
+      "plan": "free",
+      "status": "active",
+      "created_at": "2024-11-15T10:00:00.000Z"
+    }
+  },
+  "meta": { "request_id": "req_1a2b3c4d5e" }
+}
+```
+
+Registration does **not** return tokens — the next step is to log in explicitly.
+
+</Step>
+
+<Step title="Log In and Receive Tokens">
+
+Authenticate with email and password. On success, the API returns an access token and a refresh token.
+
+<CodeGroup>
+
+```bash curl
+curl -s -X POST https://api.example.com/v1/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{
+    "email": "alex@example.com",
+    "password": "correct-horse-battery-staple"
+  }' | jq
+```
+
+```javascript JavaScript
+const response = await fetch("https://api.example.com/v1/auth/login", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({
+    email: "alex@example.com",
+    password: "correct-horse-battery-staple",
+  }),
+});
+
+const { data } = await response.json();
+const { access_token, refresh_token } = data;
+
+// Store securely: access_token in memory, refresh_token in httpOnly cookie
+```
+
+</CodeGroup>
+
+**Response:**
+
+```json
+{
+  "data": {
+    "access_token": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9...",
+    "refresh_token": "rt_9f3b2a1c8d7e6f5a4b3c2d1e0f9a8b7c",
+    "token_type": "Bearer",
+    "expires_in": 3600
+  },
+  "meta": { "request_id": "req_2b3c4d5e6f" }
+}
+```
+
+**Storage guidance:** Store the access token in memory (a module-level variable or React state) — never in `localStorage`. Store the refresh token in an `httpOnly` cookie to prevent XSS access.
+
+</Step>
+
+<Step title="Make an Authenticated Request">
+
+Use the access token as a `Bearer` token on every subsequent request. Here we fetch the newly registered user's profile:
+
+<CodeGroup>
+
+```bash curl
+curl -s https://api.example.com/v1/users/me \
+  -H "Authorization: Bearer $ACCESS_TOKEN" | jq
+```
+
+```javascript JavaScript
+const response = await fetch("https://api.example.com/v1/users/me", {
+  headers: {
+    Authorization: `Bearer ${access_token}`,
+  },
+});
+
+const { data } = await response.json();
+console.log(data.email); // "alex@example.com"
+```
+
+</CodeGroup>
+
+**Response:**
+
+```json
+{
+  "data": {
+    "id": "usr_01HXYZABCDEFGHIJ",
+    "email": "alex@example.com",
+    "name": "Alex Johnson",
+    "plan": "free",
+    "status": "active",
+    "avatar_url": null,
+    "created_at": "2024-11-15T10:00:00.000Z",
+    "updated_at": "2024-11-15T10:00:00.000Z"
+  },
+  "meta": { "request_id": "req_3c4d5e6f7a" }
+}
+```
+
+</Step>
+
+</Steps>
+
+---
+
+## Workflow 2: Creating and Managing Resources
+
+This workflow covers the full CRUD lifecycle for Items — the primary resource of the API.
+
+<Steps>
+
+<Step title="Create an Item">
+
+Send a `POST` to `/v1/items` with the item details. Only `title` is required; all other fields are optional.
+
+<CodeGroup>
+
+```bash curl
+curl -s -X POST https://api.example.com/v1/items \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "title": "Design new onboarding flow",
+    "description": "Redesign the user onboarding experience for v2 release.",
+    "priority": "high",
+    "due_at": "2024-12-15T00:00:00.000Z",
+    "tags": ["design", "v2"]
+  }' | jq
+```
+
+```javascript JavaScript
+const response = await fetch("https://api.example.com/v1/items", {
+  method: "POST",
+  headers: {
+    Authorization: `Bearer ${access_token}`,
+    "Content-Type": "application/json",
+  },
+  body: JSON.stringify({
+    title: "Design new onboarding flow",
+    description: "Redesign the user onboarding experience for v2 release.",
+    priority: "high",
+    due_at: "2024-12-15T00:00:00.000Z",
+    tags: ["design", "v2"],
+  }),
+});
+
+const { data } = await response.json();
+const itemId = data.id; // "itm_01HXYZABCDEFGHIJ"
+```
+
+</CodeGroup>
+
+**Response:** `201 Created`
+
+```json
+{
+  "data": {
+    "id": "itm_01HXYZABCDEFGHIJ",
+    "title": "Design new onboarding flow",
+    "description": "Redesign the user onboarding experience for v2 release.",
+    "status": "active",
+    "priority": "high",
+    "owner_id": "usr_01HXYZABCDEFGHIJ",
+    "collection_id": null,
+    "tags": [
+      { "id": "tag_01HXYZABCDE", "name": "design" },
+      { "id": "tag_01HXYZABCDF", "name": "v2" }
+    ],
+    "due_at": "2024-12-15T00:00:00.000Z",
+    "created_at": "2024-11-15T11:00:00.000Z",
+    "updated_at": "2024-11-15T11:00:00.000Z"
+  },
+  "meta": { "request_id": "req_4d5e6f7a8b" }
+}
+```
+
+</Step>
+
+<Step title="Read Items (List and Detail)">
+
+Fetch a paginated list of your items, optionally filtered by status or priority:
+
+<CodeGroup>
+
+```bash curl
+# List all high-priority active items
+curl -s "https://api.example.com/v1/items?status=active&priority=high&limit=10" \
+  -H "Authorization: Bearer $ACCESS_TOKEN" | jq
+```
+
+```javascript JavaScript
+const params = new URLSearchParams({
+  status: "active",
+  priority: "high",
+  limit: "10",
+});
+
+const response = await fetch(`https://api.example.com/v1/items?${params}`, {
+  headers: { Authorization: `Bearer ${access_token}` },
+});
+
+const { data, pagination } = await response.json();
+console.log(`Found ${pagination.total} items`);
+```
+
+</CodeGroup>
+
+Fetch a single item by ID:
+
+```bash
+curl -s https://api.example.com/v1/items/itm_01HXYZABCDEFGHIJ \
+  -H "Authorization: Bearer $ACCESS_TOKEN" | jq
+```
+
+</Step>
+
+<Step title="Update an Item">
+
+Use `PATCH` to update specific fields. Only the fields you include in the request body are changed — omitted fields retain their current values.
+
+<CodeGroup>
+
+```bash curl
+curl -s -X PATCH https://api.example.com/v1/items/itm_01HXYZABCDEFGHIJ \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "status": "completed",
+    "priority": "medium"
+  }' | jq
+```
+
+```javascript JavaScript
+const response = await fetch(
+  `https://api.example.com/v1/items/${itemId}`,
+  {
+    method: "PATCH",
+    headers: {
+      Authorization: `Bearer ${access_token}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      status: "completed",
+      priority: "medium",
+    }),
+  }
+);
+
+const { data } = await response.json();
+console.log(data.status); // "completed"
+```
+
+</CodeGroup>
+
+**Response:** `200 OK` with the full updated item object.
+
+</Step>
+
+<Step title="Delete an Item">
+
+Send a `DELETE` request to permanently remove an item. This action is irreversible.
+
+<CodeGroup>
+
+```bash curl
+curl -s -X DELETE https://api.example.com/v1/items/itm_01HXYZABCDEFGHIJ \
+  -H "Authorization: Bearer $ACCESS_TOKEN"
+```
+
+```javascript JavaScript
+const response = await fetch(
+  `https://api.example.com/v1/items/${itemId}`,
+  {
+    method: "DELETE",
+    headers: { Authorization: `Bearer ${access_token}` },
+  }
+);
+
+// 204 No Content on success — no response body
+if (response.status === 204) {
+  console.log("Item deleted successfully");
+}
+```
+
+</CodeGroup>
+
+**Response:** `204 No Content` — no response body on success.
+
+<Note>
+  Deleting a Collection does **not** cascade to its Items. Items in a deleted collection have their `collection_id` set to `null` and remain in your account. To delete items in bulk before deleting a collection, use `DELETE /v1/collections/:id/items`.
+</Note>
+
+</Step>
+
+</Steps>
+
+---
+
+## Workflow 3: Handling Token Refresh
+
+Access tokens expire after 1 hour. This workflow shows how to detect expiry and transparently refresh tokens in a client application.
+
+<Steps>
+
+<Step title="Detect an Expired Token">
+
+When an access token has expired, the API returns `401 Unauthorized` with the code `TOKEN_EXPIRED`:
+
+```json
+{
+  "error": {
+    "code": "TOKEN_EXPIRED",
+    "message": "The access token has expired. Use your refresh token to obtain a new one."
+  },
+  "meta": { "request_id": "req_5e6f7a8b9c" }
+}
+```
+
+In your HTTP client, check for `401` responses with `code: "TOKEN_EXPIRED"` and trigger the refresh flow. Distinguish this from `UNAUTHORIZED` (missing/invalid token), which should redirect the user to login.
+
+</Step>
+
+<Step title="Exchange the Refresh Token">
+
+Call `POST /v1/auth/refresh` with your refresh token. You'll receive a **new access token and a new refresh token** — store both and discard the old ones immediately.
+
+<CodeGroup>
+
+```bash curl
+curl -s -X POST https://api.example.com/v1/auth/refresh \
+  -H "Content-Type: application/json" \
+  -d '{
+    "refresh_token": "rt_9f3b2a1c8d7e6f5a4b3c2d1e0f9a8b7c"
+  }' | jq
+```
+
+```javascript JavaScript
+async function refreshTokens(currentRefreshToken) {
+  const response = await fetch("https://api.example.com/v1/auth/refresh", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ refresh_token: currentRefreshToken }),
+  });
+
+  if (!response.ok) {
+    // Refresh token is expired or revoked — force re-login
+    throw new Error("SESSION_EXPIRED");
+  }
+
+  const { data } = await response.json();
+
+  // Replace both tokens in your storage
+  access_token = data.access_token;
+  refresh_token = data.refresh_token; // new refresh token
+
+  return data.access_token;
+}
+```
+
+</CodeGroup>
+
+**Response:**
+
+```json
+{
+  "data": {
+    "access_token": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9...(new token)",
+    "refresh_token": "rt_new_4f8a2b1c9d3e7f6a0b5c8d2e1f4a7b3c",
+    "token_type": "Bearer",
+    "expires_in": 3600
+  },
+  "meta": { "request_id": "req_6f7a8b9c0d" }
+}
+```
+
+</Step>
+
+<Step title="Retry the Original Request">
+
+After successfully refreshing, retry the request that failed with the new access token. In a well-structured client, this entire flow is invisible to the user.
+
+```javascript JavaScript
+async function apiRequest(url, options = {}) {
+  // Attach current access token
+  const response = await fetch(url, {
+    ...options,
+    headers: {
+      ...options.headers,
+      Authorization: `Bearer ${access_token}`,
+    },
+  });
+
+  // Handle expired token transparently
+  if (response.status === 401) {
+    const { error } = await response.json();
+
+    if (error.code === "TOKEN_EXPIRED") {
+      try {
+        await refreshTokens(refresh_token);
+        // Retry with new access token
+        return fetch(url, {
+          ...options,
+          headers: {
+            ...options.headers,
+            Authorization: `Bearer ${access_token}`,
+          },
+        });
+      } catch {
+        // Refresh failed — redirect to login
+        window.location.href = "/login";
+      }
+    }
+  }
+
+  return response;
+}
+```
+
+</Step>
+
+<Step title="Handle Refresh Token Expiry">
+
+Refresh tokens expire after **30 days** of inactivity. If the refresh call returns `401` with code `REFRESH_TOKEN_EXPIRED`, the session is fully expired and the user must log in again.
+
+```javascript JavaScript
+// In your refreshTokens() error handler:
+if (response.status === 401) {
+  const { error } = await response.json();
+
+  if (error.code === "REFRESH_TOKEN_EXPIRED") {
+    // Clear all stored tokens
+    access_token = null;
+    refresh_token = null;
+
+    // Emit a global auth event for your UI to handle
+    window.dispatchEvent(new CustomEvent("auth:session-expired"));
+  }
+}
+```
+
+Present the user with a login prompt and do not attempt further API calls until they re-authenticate.
+
+</Step>
+
+</Steps>
+
+---
+
+## Further Reading
+
+<CardGroup cols={2}>
+  <Card title="Core Concepts" icon="book-open" href="/docs/concepts">
+    Deep-dive into the auth model, pagination, rate limiting, and error codes.
+  </Card>
+  <Card title="Data Model" icon="database" href="/docs/data-model">
+    Full field reference for User, Item, Collection, and Tag entities.
+  </Card>
+</CardGroup>

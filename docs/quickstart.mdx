@@ -1,0 +1,204 @@
+---
+title: "Get Started with the API in 5 Minutes"
+sidebarTitle: "Quickstart"
+description: "Make your first API call in under 5 minutes — from getting your API key to creating and retrieving your first resource using the REST API."
+---
+
+This guide walks you through the fastest path to a working integration: getting your credentials, authenticating, and performing your first read and write operations against the API.
+
+<Note>
+  **Base URL:** All API requests are made to `https://api.example.com/v1`. The `/v1` prefix indicates the current stable version. Breaking changes will be introduced under a new version prefix (e.g., `/v2`) with a deprecation notice period.
+</Note>
+
+---
+
+<Steps>
+
+<Step title="Get Your API Key">
+
+To interact with the API, you first need to register an account and retrieve your credentials from the developer dashboard.
+
+1. Sign up at `https://app.example.com/register`
+2. Navigate to **Settings → API Keys**
+3. Click **Generate New Key** and copy your key immediately — it won't be shown again
+
+Store your key as an environment variable so it's never hardcoded into your source:
+
+```bash
+export API_KEY="ek_live_4f8a2b1c9d3e7f6a0b5c8d2e1f4a7b3c"
+```
+
+You'll use this key to obtain a JWT access token in the next step. The raw API key itself is only used for the initial authentication exchange.
+
+</Step>
+
+<Step title="Make Your First Request">
+
+Verify connectivity by hitting the health check endpoint. This requires no authentication and confirms the API is reachable.
+
+```bash
+curl -s https://api.example.com/v1/health | jq
+```
+
+You should receive a response like:
+
+```json
+{
+  "status": "ok",
+  "version": "1.4.2",
+  "timestamp": "2024-11-15T10:32:00.000Z",
+  "services": {
+    "database": "healthy",
+    "cache": "healthy"
+  }
+}
+```
+
+If this call fails, check your network access or whether the service URL has changed — consult the status page at `https://status.example.com`.
+
+</Step>
+
+<Step title="Authenticate and Receive Your JWT">
+
+Exchange your API key for a JWT access token and refresh token. The access token is what you'll attach to every subsequent request.
+
+```bash
+curl -s -X POST https://api.example.com/v1/auth/token \
+  -H "Content-Type: application/json" \
+  -d '{
+    "api_key": "'"$API_KEY"'"
+  }' | jq
+```
+
+**Response:**
+
+```json
+{
+  "access_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c3JfMDFIWFlaQUJDREVGR0hJSiIsImlhdCI6MTcwMDAwMDAwMCwiZXhwIjoxNzAwMDAzNjAwfQ.abc123signature",
+  "refresh_token": "rt_9f3b2a1c8d7e6f5a4b3c2d1e0f9a8b7c",
+  "token_type": "Bearer",
+  "expires_in": 3600
+}
+```
+
+Store the access token in your environment for the steps ahead:
+
+```bash
+export ACCESS_TOKEN="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
+```
+
+Access tokens expire after **1 hour**. See [Key Workflows](/docs/key-workflows) for how to refresh them automatically.
+
+</Step>
+
+<Step title="Create a Resource">
+
+Now create your first item. Send a `POST` request to the `/items` endpoint with a JSON body describing the resource.
+
+```bash
+curl -s -X POST https://api.example.com/v1/items \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "title": "My first item",
+    "description": "Created via the API quickstart guide.",
+    "priority": "medium",
+    "tags": ["quickstart", "test"]
+  }' | jq
+```
+
+**Response:**
+
+```json
+{
+  "data": {
+    "id": "itm_01HXYZABCDEFGHIJ",
+    "title": "My first item",
+    "description": "Created via the API quickstart guide.",
+    "priority": "medium",
+    "status": "active",
+    "tags": ["quickstart", "test"],
+    "owner_id": "usr_01HXYZABCDEFGHIJ",
+    "created_at": "2024-11-15T10:35:22.411Z",
+    "updated_at": "2024-11-15T10:35:22.411Z"
+  },
+  "meta": {
+    "request_id": "req_7f3b2a1c8d"
+  }
+}
+```
+
+Save the item `id` — you'll use it in the next step.
+
+```bash
+export ITEM_ID="itm_01HXYZABCDEFGHIJ"
+```
+
+</Step>
+
+<Step title="Retrieve Your Resources">
+
+Fetch a list of all your items with a `GET` request. The API returns paginated results with metadata about the cursor for subsequent pages.
+
+```bash
+curl -s https://api.example.com/v1/items \
+  -H "Authorization: Bearer $ACCESS_TOKEN" | jq
+```
+
+**Response:**
+
+```json
+{
+  "data": [
+    {
+      "id": "itm_01HXYZABCDEFGHIJ",
+      "title": "My first item",
+      "priority": "medium",
+      "status": "active",
+      "created_at": "2024-11-15T10:35:22.411Z",
+      "updated_at": "2024-11-15T10:35:22.411Z"
+    }
+  ],
+  "pagination": {
+    "total": 1,
+    "limit": 20,
+    "has_more": false,
+    "next_cursor": null
+  },
+  "meta": {
+    "request_id": "req_8c4d3b2a1e"
+  }
+}
+```
+
+You can also fetch a single item by its ID:
+
+```bash
+curl -s https://api.example.com/v1/items/$ITEM_ID \
+  -H "Authorization: Bearer $ACCESS_TOKEN" | jq
+```
+
+</Step>
+
+</Steps>
+
+---
+
+## What's Next?
+
+You've successfully authenticated, created a resource, and retrieved it. From here:
+
+<CardGroup cols={2}>
+  <Card title="Core Concepts" icon="book-open" href="/docs/concepts">
+    Understand authentication tokens, pagination, rate limits, and error handling.
+  </Card>
+  <Card title="Key Workflows" icon="arrows-spin" href="/docs/key-workflows">
+    See complete walkthroughs for registration, CRUD operations, and token refresh.
+  </Card>
+  <Card title="Data Model" icon="database" href="/docs/data-model">
+    Explore the full schema for each entity and how they relate to each other.
+  </Card>
+  <Card title="API Reference" icon="code" href="/docs/api-reference">
+    Browse every available endpoint with full parameter and response documentation.
+  </Card>
+</CardGroup>

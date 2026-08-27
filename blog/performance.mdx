@@ -1,0 +1,125 @@
+---
+title: "How We Cut API Response Times by 60%"
+sidebarTitle: "Performance"
+description: "A deep dive into the performance optimization journey — profiling bottlenecks, caching strategies, database query tuning, and the results we achieved."
+---
+
+Performance problems rarely announce themselves politely. Ours arrived as a flood of user complaints, a Slack message from a customer saying the dashboard "felt like loading a webpage in 2005," and a p99 latency graph that looked like a mountain range. This is the story of how we diagnosed, attacked, and ultimately conquered our API performance issues — dropping median response times from 1,400ms to under 560ms and p99 from 4.2s to 1.6s.
+
+## Starting With Data, Not Assumptions
+
+The first rule of performance optimization is embarrassingly simple: **measure before you touch anything**.
+
+<Note>
+  Resist the urge to jump straight into "obvious" fixes. Without profiling data, you're guessing — and you will almost certainly optimize the wrong thing. Establish a baseline with real production traffic patterns before writing a single line of new code.
+</Note>
+
+We instrumented the application using a combination of [Datadog APM](https://www.datadoghq.com/product/apm/) for distributed tracing and `pg_stat_statements` on Postgres for query-level analysis. Within the first hour of careful profiling we had our villain: the `/api/v1/projects` endpoint was spending **78% of its wall-clock time inside the database**, issuing an appalling number of sequential queries for what should have been a single fetch.
+
+## The N+1 Query Trap
+
+The culprit was a classic N+1 pattern hiding inside an ORM call. The endpoint listed projects along with their collaborators and most recent activity. Each of those lookups was issued as a separate round-trip:
+
+```sql
+-- What was actually happening (N+1)
+SELECT * FROM projects WHERE org_id = $1;           -- 1 query
+SELECT * FROM collaborators WHERE project_id = $2;  -- N queries, one per project
+SELECT * FROM activity_log
+  WHERE project_id = $2
+  ORDER BY created_at DESC LIMIT 1;                 -- N more queries
+```
+
+A busy organisation with 80 projects was triggering **161 database round-trips** for a single page load. At ~8ms per round-trip over a local network, that alone accounted for over 1.2 seconds of latency before any business logic ran.
+
+The fix was to rewrite the data-access layer to use explicit joins and a single aggregated query:
+
+```sql
+-- Optimized: single query with lateral join for latest activity
+SELECT
+  p.id,
+  p.name,
+  p.created_at,
+  COALESCE(
+    json_agg(DISTINCT c.*) FILTER (WHERE c.id IS NOT NULL), '[]'
+  ) AS collaborators,
+  la.payload AS latest_activity
+FROM projects p
+LEFT JOIN collaborators c ON c.project_id = p.id
+LEFT JOIN LATERAL (
+  SELECT payload FROM activity_log
+  WHERE project_id = p.id
+  ORDER BY created_at DESC
+  LIMIT 1
+) la ON true
+WHERE p.org_id = $1
+GROUP BY p.id, la.payload;
+```
+
+161 queries became 1. Median latency on that endpoint dropped from 1,400ms to **310ms** overnight.
+
+## Adding a Caching Layer
+
+Query consolidation helped enormously, but project lists are read far more often than they are written. We introduced a Redis cache with a write-through strategy and a 60-second TTL for organisation-scoped project lists.
+
+<CodeGroup>
+
+```typescript Before: No Cache
+// Every request hits Postgres
+async function listProjects(orgId: string) {
+  return db.query(LIST_PROJECTS_QUERY, [orgId]);
+}
+```
+
+```typescript After: Redis Cache
+const CACHE_TTL_SECONDS = 60;
+
+async function listProjects(orgId: string) {
+  const cacheKey = `projects:org:${orgId}`;
+
+  const cached = await redis.get(cacheKey);
+  if (cached) return JSON.parse(cached);
+
+  const result = await db.query(LIST_PROJECTS_QUERY, [orgId]);
+
+  await redis.setex(cacheKey, CACHE_TTL_SECONDS, JSON.stringify(result));
+  return result;
+}
+
+// Invalidate on mutation
+async function createProject(orgId: string, data: ProjectInput) {
+  const project = await db.insert(projects).values(data).returning();
+  await redis.del(`projects:org:${orgId}`);
+  return project;
+}
+```
+
+</CodeGroup>
+
+Within 24 hours of deploying the cache, the Redis hit rate stabilised at **91%**, meaning only 9% of list-project requests were reaching Postgres at all.
+
+## Optimizing Hot Paths Further
+
+With the database load tamed, the profiler's attention shifted to the serialisation layer. We were running every API response through a deeply recursive object transformer that allocated thousands of short-lived objects per request. Replacing it with a purpose-built serialiser reduced GC pressure and shaved a further **60–80ms** off median response time.
+
+We also added a `Connection: keep-alive` pool on the Postgres client (bumping `max` from 10 to 25 connections) to eliminate connection-establishment overhead during traffic spikes.
+
+## The Results
+
+After three weeks of incremental, measured changes:
+
+| Metric | Before | After | Improvement |
+|---|---|---|---|
+| Median (p50) latency | 1,400ms | 560ms | **−60%** |
+| p99 latency | 4,200ms | 1,600ms | **−62%** |
+| DB queries per `/projects` request | 161 | 1 | **−99%** |
+| Redis cache hit rate | — | 91% | — |
+| Postgres CPU (avg) | 68% | 19% | **−72%** |
+
+## Lessons Learned
+
+1. **Profile in production** (or as close to it as possible). Synthetic benchmarks missed the N+1 entirely because our test fixtures only had 3 projects per org.
+2. **Fix data access before adding caches.** Caching broken queries just caches the problem.
+3. **Measure after every change.** Two of our "improvements" turned out to be neutral — we would have attributed the gains to them if we hadn't been rigorous.
+4. **Celebrate boring fixes.** The biggest win came from a SQL rewrite, not a clever algorithm. Most performance work is like that.
+
+The dashboard no longer feels like 2005. Our customers noticed before we even sent the release notes.

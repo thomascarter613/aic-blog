@@ -1,0 +1,270 @@
+---
+title: "Data Model: Entities and Their Relationships"
+sidebarTitle: "Data Model"
+description: "A reference for the core data entities exposed by the API — their fields, types, required properties, and how entities relate to each other."
+---
+
+## Overview
+
+The API exposes four primary entities: **User**, **Item**, **Collection**, and **Tag**. Each entity maps directly to a PostgreSQL table. This page documents every field returned in API responses, along with types, constraints, and how entities reference each other.
+
+<Note>
+  **IDs and Timestamps**
+  
+  All entity IDs are **prefixed ULIDs** (e.g., `usr_01HXYZABCDEFGHIJ`) — lexicographically sortable, globally unique, and safe to use as foreign keys in external systems. ULIDs are stored as `VARCHAR(30)` in PostgreSQL, not native UUID columns, to preserve sortability.
+
+  All timestamps (`created_at`, `updated_at`, `deleted_at`) are stored in **UTC** and returned in **ISO 8601 format** (`2024-11-15T10:35:22.411Z`). Clients should convert to local time for display. The `updated_at` field is automatically set by the database on any row modification.
+</Note>
+
+---
+
+## Entity Relationship Overview
+
+```
+┌──────────┐         ┌────────────────┐         ┌──────────────┐
+│   User   │ 1 ──── ∞│     Item       │ ∞ ──── ∞│     Tag      │
+│          │         │                │         │              │
+│ usr_...  │         │ itm_...        │         │ tag_...      │
+└──────────┘         └───────┬────────┘         └──────────────┘
+                             │ ∞
+                             │
+                         1 ──┘
+                    ┌────────────────┐
+                    │  Collection    │
+                    │                │
+                    │ col_...        │
+                    └────────────────┘
+                    (belongs to User)
+```
+
+- A **User** owns many **Items** and many **Collections**
+- An **Item** belongs to exactly one **User** and optionally to one **Collection**
+- An **Item** can have many **Tags**; a **Tag** can apply to many **Items** (many-to-many)
+- A **Collection** is a grouping of **Items** under a single **User**
+
+---
+
+## User
+
+Represents an authenticated account in the system. Users own all other resources and are the root of all access control decisions.
+
+<ParamField path="id" type="string" required>
+  The unique identifier for the user. Prefixed with `usr_`. Example: `usr_01HXYZABCDEFGHIJ`
+</ParamField>
+
+<ParamField path="email" type="string" required>
+  The user's email address. Unique across the system. Used for login and notifications.
+</ParamField>
+
+<ParamField path="name" type="string" required>
+  The user's display name. Between 2 and 100 characters.
+</ParamField>
+
+<ParamField path="plan" type="string" required>
+  The user's subscription plan. One of: `free`, `pro`, `enterprise`.
+</ParamField>
+
+<ParamField path="status" type="string" required>
+  Account status. One of: `active`, `suspended`, `deactivated`. Suspended accounts receive `403` on all resource requests.
+</ParamField>
+
+<ParamField path="avatar_url" type="string">
+  URL to the user's profile picture. May be `null` if not set. HTTPS only.
+</ParamField>
+
+<ParamField path="created_at" type="string" required>
+  ISO 8601 timestamp of when the account was created (UTC).
+</ParamField>
+
+<ParamField path="updated_at" type="string" required>
+  ISO 8601 timestamp of the most recent account modification (UTC).
+</ParamField>
+
+**Example User object:**
+
+```json
+{
+  "id": "usr_01HXYZABCDEFGHIJ",
+  "email": "alex@example.com",
+  "name": "Alex Johnson",
+  "plan": "pro",
+  "status": "active",
+  "avatar_url": "https://cdn.example.com/avatars/usr_01HXYZ.webp",
+  "created_at": "2024-09-01T08:00:00.000Z",
+  "updated_at": "2024-11-14T15:22:10.334Z"
+}
+```
+
+---
+
+## Item
+
+The primary resource of the API. Items represent individual units of work or data that a user wants to manage. They can be standalone or organized into Collections.
+
+<ParamField path="id" type="string" required>
+  Unique identifier for the item. Prefixed with `itm_`.
+</ParamField>
+
+<ParamField path="title" type="string" required>
+  The item's title. Between 1 and 255 characters. Required on creation.
+</ParamField>
+
+<ParamField path="description" type="string">
+  An optional longer description. Plain text or Markdown. Maximum 10,000 characters. May be `null`.
+</ParamField>
+
+<ParamField path="status" type="string" required>
+  Current state of the item. One of: `active`, `completed`, `archived`. Defaults to `active` on creation.
+</ParamField>
+
+<ParamField path="priority" type="string" required>
+  Priority level. One of: `low`, `medium`, `high`. Defaults to `medium` on creation.
+</ParamField>
+
+<ParamField path="owner_id" type="string" required>
+  The `id` of the User who owns this item. Immutable after creation.
+</ParamField>
+
+<ParamField path="collection_id" type="string">
+  The `id` of the Collection this item belongs to. May be `null` if the item is not in a collection.
+</ParamField>
+
+<ParamField path="tags" type="array">
+  Array of Tag objects associated with this item. May be empty. Tags are returned inline on detail endpoints and as IDs only on list endpoints.
+</ParamField>
+
+<ParamField path="due_at" type="string">
+  Optional ISO 8601 timestamp representing the item's due date/time (UTC). May be `null`.
+</ParamField>
+
+<ParamField path="created_at" type="string" required>
+  ISO 8601 timestamp of when the item was created (UTC).
+</ParamField>
+
+<ParamField path="updated_at" type="string" required>
+  ISO 8601 timestamp of the most recent modification (UTC).
+</ParamField>
+
+**Example Item object:**
+
+```json
+{
+  "id": "itm_01HXYZABCDEFGHIJ",
+  "title": "Write API integration guide",
+  "description": "Draft the developer-facing integration guide for the REST API.",
+  "status": "active",
+  "priority": "high",
+  "owner_id": "usr_01HXYZABCDEFGHIJ",
+  "collection_id": "col_01HXYZABCDEFGHIJ",
+  "tags": [
+    { "id": "tag_01HXYZABCDE", "name": "documentation" },
+    { "id": "tag_01HXYZABCDF", "name": "api" }
+  ],
+  "due_at": "2024-12-01T00:00:00.000Z",
+  "created_at": "2024-11-15T10:35:22.411Z",
+  "updated_at": "2024-11-15T10:35:22.411Z"
+}
+```
+
+---
+
+## Collection
+
+A Collection is a named grouping of Items under a single User. Collections do not have their own content — they serve as organizational containers.
+
+<ParamField path="id" type="string" required>
+  Unique identifier for the collection. Prefixed with `col_`.
+</ParamField>
+
+<ParamField path="name" type="string" required>
+  The collection's display name. Between 1 and 100 characters. Required on creation.
+</ParamField>
+
+<ParamField path="description" type="string">
+  An optional description of the collection's purpose. Plain text. Maximum 1,000 characters. May be `null`.
+</ParamField>
+
+<ParamField path="owner_id" type="string" required>
+  The `id` of the User who owns this collection. Immutable after creation.
+</ParamField>
+
+<ParamField path="item_count" type="integer" required>
+  The number of Items currently in this collection. Computed field; read-only.
+</ParamField>
+
+<ParamField path="color" type="string">
+  An optional hex color code (e.g., `#4A90E2`) used for UI display purposes. May be `null`.
+</ParamField>
+
+<ParamField path="created_at" type="string" required>
+  ISO 8601 timestamp of when the collection was created (UTC).
+</ParamField>
+
+<ParamField path="updated_at" type="string" required>
+  ISO 8601 timestamp of the most recent modification (UTC).
+</ParamField>
+
+**Example Collection object:**
+
+```json
+{
+  "id": "col_01HXYZABCDEFGHIJ",
+  "name": "Q4 Projects",
+  "description": "All work items scoped to Q4 2024 deliverables.",
+  "owner_id": "usr_01HXYZABCDEFGHIJ",
+  "item_count": 14,
+  "color": "#4A90E2",
+  "created_at": "2024-10-01T09:00:00.000Z",
+  "updated_at": "2024-11-12T14:10:05.772Z"
+}
+```
+
+---
+
+## Tag
+
+Tags are user-defined labels that can be applied to Items. They are global within a user's account — the same tag can appear on multiple items.
+
+<ParamField path="id" type="string" required>
+  Unique identifier for the tag. Prefixed with `tag_`.
+</ParamField>
+
+<ParamField path="name" type="string" required>
+  The tag's label. Between 1 and 50 characters. Lowercase, alphanumeric, and hyphens only. Must be unique per user.
+</ParamField>
+
+<ParamField path="owner_id" type="string" required>
+  The `id` of the User who owns this tag. Tags are scoped per user.
+</ParamField>
+
+<ParamField path="item_count" type="integer" required>
+  The number of Items this tag is currently applied to. Computed field; read-only.
+</ParamField>
+
+<ParamField path="created_at" type="string" required>
+  ISO 8601 timestamp of when the tag was created (UTC).
+</ParamField>
+
+**Example Tag object:**
+
+```json
+{
+  "id": "tag_01HXYZABCDE",
+  "name": "documentation",
+  "owner_id": "usr_01HXYZABCDEFGHIJ",
+  "item_count": 7,
+  "created_at": "2024-10-05T11:20:00.000Z"
+}
+```
+
+---
+
+## Field Mutability Reference
+
+| Field | User | Item | Collection | Tag |
+|---|---|---|---|---|
+| `id` | Immutable | Immutable | Immutable | Immutable |
+| `owner_id` | N/A | Immutable | Immutable | Immutable |
+| `created_at` | Immutable | Immutable | Immutable | Immutable |
+| `updated_at` | Auto-set | Auto-set | Auto-set | N/A |
+| `item_count` | N/A | N/A | Read-only | Read-only |

@@ -1,0 +1,102 @@
+---
+title: "Project Introduction: What This API Does"
+sidebarTitle: "Introduction"
+description: "An overview of the project — what it is, who it's for, the core capabilities it provides, and how the documentation is organized."
+---
+
+## What Is This API?
+
+This project is a production-grade **REST API service** for managing tasks and items — structured resources that can be organized into collections, assigned to users, and tracked over time. It is built to serve as a reliable backend for web and mobile clients, internal tools, and third-party integrations that need a well-structured, authenticated data layer.
+
+At its core, the API lets you:
+
+- **Create and manage resources** (tasks, items, collections) through predictable REST endpoints
+- **Authenticate users** securely using JWT access and refresh tokens
+- **Query with confidence** thanks to cursor-based pagination, filtering, and consistent response shapes
+- **Perform at scale** with Redis-backed caching for frequently accessed resources
+
+Whether you're building a client application on top of this service, writing an integration script, or embedding it into a larger platform, this API is designed to feel familiar, behave predictably, and be easy to reason about.
+
+---
+
+## Core Capabilities
+
+### Authentication
+
+Every meaningful operation requires authentication. The API uses **JSON Web Tokens (JWT)** — a short-lived access token for request authorization and a longer-lived refresh token for session continuity. You request tokens once during login and refresh them as needed, without interrupting the user's session.
+
+### CRUD Operations
+
+The API exposes full **Create, Read, Update, Delete** operations for its primary resources. Endpoints are versioned, consistently structured, and return uniform JSON response envelopes so that your integration code stays clean and predictable.
+
+### Performance with Caching
+
+Frequently accessed resources are served from **Redis cache** rather than hitting the database on every request. Cache invalidation is handled automatically on write operations, so clients always receive fresh data without paying the cost of unnecessary database queries.
+
+### PostgreSQL-Backed Persistence
+
+All data is durably stored in **PostgreSQL**. The schema is normalized, referential integrity is enforced at the database level, and all timestamps are stored in UTC. You can rely on the data layer to be consistent even under concurrent load.
+
+---
+
+## Who These Docs Are For
+
+These docs are written for **developers** — specifically:
+
+- **API integrators** building client applications (web, mobile, CLI) that consume this service
+- **Backend engineers** connecting this API to other services or extending its functionality
+- **DevOps and platform engineers** responsible for deploying and operating the service
+
+You should be comfortable with REST APIs, HTTP fundamentals, and JSON. No prior knowledge of the internal implementation is required.
+
+---
+
+## How the Docs Are Organized
+
+The documentation is structured to take you from zero to productive as quickly as possible, then go deeper as you need it:
+
+| Section | What You'll Find |
+|---|---|
+| **Quickstart** | Make your first API call in under 5 minutes |
+| **Architecture** | How the system is designed and how requests flow |
+| **Core Concepts** | Resources, auth model, pagination, rate limiting, errors |
+| **Data Model** | Entity schemas, field types, and relationships |
+| **Key Workflows** | Step-by-step guides for common integration patterns |
+| **API Reference** | Full endpoint reference with request/response specs |
+
+If you're new here, start with the Quickstart. If you're investigating a specific behavior, jump straight to Core Concepts or the API Reference.
+
+---
+
+## Jump In
+
+<CardGroup cols={2}>
+  <Card
+    title="Quickstart"
+    icon="bolt"
+    href="/docs/quickstart"
+  >
+    Make your first API call in 5 minutes — get your key, authenticate, and create a resource.
+  </Card>
+  <Card
+    title="Architecture"
+    icon="layer-group"
+    href="/docs/architecture"
+  >
+    Understand the system layers, request lifecycle, and infrastructure components.
+  </Card>
+  <Card
+    title="Core Concepts"
+    icon="book-open"
+    href="/docs/concepts"
+  >
+    Learn the authentication model, pagination approach, and error conventions.
+  </Card>
+  <Card
+    title="API Reference"
+    icon="code"
+    href="/docs/api-reference"
+  >
+    Explore every endpoint with full request and response schemas.
+  </Card>
+</CardGroup>

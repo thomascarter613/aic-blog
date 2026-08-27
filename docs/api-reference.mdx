@@ -1,0 +1,491 @@
+---
+title: "REST API Reference: Endpoints and Parameters"
+sidebarTitle: "API Reference"
+description: "Complete reference for all API endpoints — authentication, resources, pagination, filtering, and the standard error envelope format."
+---
+
+## Base URL and Versioning
+
+All endpoints are served under a versioned base path. The current stable version is **v1**.
+
+```
+https://api.example.com/v1
+```
+
+The API version is embedded in the URL path (not a header) so that clients can pin to a specific version and upgrade deliberately. Breaking changes will always be introduced under a new version prefix (e.g., `/v2`), and the previous version will be supported for a minimum of **6 months** after a new version is released.
+
+| Environment | Base URL |
+|---|---|
+| Production | `https://api.example.com/v1` |
+| Staging | `https://staging.api.example.com/v1` |
+| Local dev | `http://localhost:3000/v1` |
+
+---
+
+## Authentication
+
+The API uses **JWT Bearer tokens**. After logging in via `POST /auth/login`, include the returned access token in the `Authorization` header of every subsequent request:
+
+```
+Authorization: Bearer <access_token>
+```
+
+**Example:**
+
+```bash
+curl https://api.example.com/v1/items \
+  -H "Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
+```
+
+Access tokens are short-lived (`15m` by default). When one expires, use the refresh token returned at login to obtain a new access token via `POST /auth/refresh` without requiring the user to re-enter their credentials.
+
+Requests with a missing, malformed, or expired token receive a `401 Unauthorized` response. Requests with a valid token that lacks the required permissions receive `403 Forbidden`.
+
+---
+
+## Auth Endpoints
+
+### Register a New User
+
+<ParamField body="email" type="string" required>
+  A valid email address. Must be unique — attempting to register a duplicate email returns `409 Conflict`.
+</ParamField>
+
+<ParamField body="password" type="string" required>
+  Plain-text password. Must be at least 8 characters and contain at least one uppercase letter, one digit, and one special character. Stored as a bcrypt hash (cost factor 12) — never stored in plain text.
+</ParamField>
+
+<ParamField body="name" type="string">
+  Display name for the user. Optional; defaults to the local part of the email address if omitted.
+</ParamField>
+
+```bash
+POST /v1/auth/register
+```
+
+```bash curl example
+curl -X POST https://api.example.com/v1/auth/register \
+  -H "Content-Type: application/json" \
+  -d '{
+    "email": "jane@example.com",
+    "password": "Secur3!Pass",
+    "name": "Jane Doe"
+  }'
+```
+
+**Response `201 Created`:**
+
+<ResponseField name="user" type="object">
+  The newly created user object.
+
+  <Expandable title="user fields">
+    <ResponseField name="id" type="string">
+      UUID of the created user.
+    </ResponseField>
+    <ResponseField name="email" type="string">
+      The registered email address.
+    </ResponseField>
+    <ResponseField name="name" type="string">
+      Display name.
+    </ResponseField>
+    <ResponseField name="createdAt" type="string">
+      ISO 8601 timestamp of account creation.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+```json
+{
+  "user": {
+    "id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+    "email": "jane@example.com",
+    "name": "Jane Doe",
+    "createdAt": "2024-06-01T12:00:00.000Z"
+  }
+}
+```
+
+---
+
+### Log In
+
+Authenticate with email and password to receive a JWT access token and refresh token.
+
+<ParamField body="email" type="string" required>
+  The user's registered email address.
+</ParamField>
+
+<ParamField body="password" type="string" required>
+  The user's plain-text password.
+</ParamField>
+
+```bash
+POST /v1/auth/login
+```
+
+```bash curl example
+curl -X POST https://api.example.com/v1/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{
+    "email": "jane@example.com",
+    "password": "Secur3!Pass"
+  }'
+```
+
+**Response `200 OK`:**
+
+<ResponseField name="accessToken" type="string">
+  A short-lived JWT (default: 15 minutes). Include this as `Authorization: Bearer <accessToken>` on subsequent requests.
+</ResponseField>
+
+<ResponseField name="refreshToken" type="string">
+  A long-lived opaque token (default: 30 days). Store securely and use to obtain new access tokens via `POST /auth/refresh`.
+</ResponseField>
+
+<ResponseField name="expiresIn" type="integer">
+  Seconds until the access token expires (e.g., `900` for 15 minutes).
+</ResponseField>
+
+<ResponseField name="user" type="object">
+  Basic profile of the authenticated user (`id`, `email`, `name`).
+</ResponseField>
+
+```json
+{
+  "accessToken": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+  "refreshToken": "dGhpc2lzYXJlZnJlc2h0b2tlbg==",
+  "expiresIn": 900,
+  "user": {
+    "id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+    "email": "jane@example.com",
+    "name": "Jane Doe"
+  }
+}
+```
+
+---
+
+### Refresh Access Token
+
+Exchange a valid refresh token for a new access token. The old refresh token is rotated (invalidated) and a new one is returned.
+
+<ParamField body="refreshToken" type="string" required>
+  The refresh token received from `POST /auth/login` or a previous `POST /auth/refresh`.
+</ParamField>
+
+```bash
+POST /v1/auth/refresh
+```
+
+```bash curl example
+curl -X POST https://api.example.com/v1/auth/refresh \
+  -H "Content-Type: application/json" \
+  -d '{
+    "refreshToken": "dGhpc2lzYXJlZnJlc2h0b2tlbg=="
+  }'
+```
+
+**Response `200 OK`:**
+
+<ResponseField name="accessToken" type="string">
+  A new short-lived access token.
+</ResponseField>
+
+<ResponseField name="refreshToken" type="string">
+  A new refresh token. The previously used refresh token is immediately invalidated.
+</ResponseField>
+
+<ResponseField name="expiresIn" type="integer">
+  Seconds until the new access token expires.
+</ResponseField>
+
+```json
+{
+  "accessToken": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...<new>",
+  "refreshToken": "bmV3cmVmcmVzaHRva2Vu",
+  "expiresIn": 900
+}
+```
+
+---
+
+## Items Endpoints
+
+Items represent the primary resource in the API. All item endpoints require a valid `Authorization: Bearer` header.
+
+### List Items
+
+Returns a paginated list of items belonging to the authenticated user.
+
+<ParamField query="page" type="integer" default="1">
+  Page number (1-indexed).
+</ParamField>
+
+<ParamField query="limit" type="integer" default="20">
+  Number of items per page. Maximum: `100`.
+</ParamField>
+
+<ParamField query="status" type="string">
+  Filter by item status. Accepted values: `"active"`, `"archived"`, `"draft"`. Omit to return all statuses.
+</ParamField>
+
+<ParamField query="search" type="string">
+  Full-text search term matched against the item `name` and `description` fields (case-insensitive).
+</ParamField>
+
+<ParamField query="sortBy" type="string" default="createdAt">
+  Field to sort by. Accepted values: `"createdAt"`, `"updatedAt"`, `"name"`.
+</ParamField>
+
+<ParamField query="order" type="string" default="desc">
+  Sort direction. Accepted values: `"asc"`, `"desc"`.
+</ParamField>
+
+```bash
+GET /v1/items
+```
+
+```bash curl example
+curl "https://api.example.com/v1/items?page=1&limit=10&status=active" \
+  -H "Authorization: Bearer <access_token>"
+```
+
+**Response `200 OK`:**
+
+<ResponseField name="data" type="array">
+  Array of item objects for the current page.
+</ResponseField>
+
+<ResponseField name="pagination" type="object">
+  Pagination metadata.
+
+  <Expandable title="pagination fields">
+    <ResponseField name="page" type="integer">Current page number.</ResponseField>
+    <ResponseField name="limit" type="integer">Items per page.</ResponseField>
+    <ResponseField name="total" type="integer">Total number of matching items across all pages.</ResponseField>
+    <ResponseField name="totalPages" type="integer">Total number of pages.</ResponseField>
+    <ResponseField name="hasNextPage" type="boolean">Whether a next page exists.</ResponseField>
+    <ResponseField name="hasPrevPage" type="boolean">Whether a previous page exists.</ResponseField>
+  </Expandable>
+</ResponseField>
+
+```json
+{
+  "data": [
+    {
+      "id": "item-uuid-1",
+      "name": "First Item",
+      "description": "A sample item",
+      "status": "active",
+      "createdAt": "2024-06-01T10:00:00.000Z",
+      "updatedAt": "2024-06-01T10:00:00.000Z"
+    }
+  ],
+  "pagination": {
+    "page": 1,
+    "limit": 10,
+    "total": 42,
+    "totalPages": 5,
+    "hasNextPage": true,
+    "hasPrevPage": false
+  }
+}
+```
+
+---
+
+### Create an Item
+
+<ParamField body="name" type="string" required>
+  Item name. Between 1 and 255 characters.
+</ParamField>
+
+<ParamField body="description" type="string">
+  Optional longer description of the item. Up to 5,000 characters.
+</ParamField>
+
+<ParamField body="status" type="string" default="draft">
+  Initial status. Accepted values: `"active"`, `"draft"`.
+</ParamField>
+
+<ParamField body="metadata" type="object">
+  Arbitrary key-value pairs stored alongside the item. Values must be strings, numbers, or booleans.
+</ParamField>
+
+```bash
+POST /v1/items
+```
+
+```bash curl example
+curl -X POST https://api.example.com/v1/items \
+  -H "Authorization: Bearer <access_token>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "My New Item",
+    "description": "A detailed description of the item.",
+    "status": "active",
+    "metadata": { "priority": "high", "category": "work" }
+  }'
+```
+
+**Response `201 Created`** — returns the full created item object.
+
+---
+
+### Get a Single Item
+
+```bash
+GET /v1/items/:id
+```
+
+<ParamField path="id" type="string" required>
+  The UUID of the item to retrieve.
+</ParamField>
+
+```bash curl example
+curl https://api.example.com/v1/items/item-uuid-1 \
+  -H "Authorization: Bearer <access_token>"
+```
+
+**Response `200 OK`** — returns the full item object. Returns `404 Not Found` if the item doesn't exist or belongs to another user.
+
+---
+
+### Update an Item
+
+Partially update an item. Only fields included in the request body are modified; omitted fields retain their current values.
+
+```bash
+PUT /v1/items/:id
+```
+
+<ParamField path="id" type="string" required>
+  The UUID of the item to update.
+</ParamField>
+
+<ParamField body="name" type="string">
+  Updated name.
+</ParamField>
+
+<ParamField body="description" type="string">
+  Updated description.
+</ParamField>
+
+<ParamField body="status" type="string">
+  Updated status. Accepted values: `"active"`, `"archived"`, `"draft"`.
+</ParamField>
+
+<ParamField body="metadata" type="object">
+  Metadata is **merged**, not replaced. Pass a key with `null` to delete it.
+</ParamField>
+
+```bash curl example
+curl -X PUT https://api.example.com/v1/items/item-uuid-1 \
+  -H "Authorization: Bearer <access_token>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "status": "archived",
+    "metadata": { "archivedReason": "no longer needed" }
+  }'
+```
+
+**Response `200 OK`** — returns the full updated item object.
+
+---
+
+### Delete an Item
+
+Permanently deletes the item. This action is irreversible.
+
+```bash
+DELETE /v1/items/:id
+```
+
+<ParamField path="id" type="string" required>
+  The UUID of the item to delete.
+</ParamField>
+
+```bash curl example
+curl -X DELETE https://api.example.com/v1/items/item-uuid-1 \
+  -H "Authorization: Bearer <access_token>"
+```
+
+**Response `204 No Content`** — empty body on success.
+
+---
+
+## Error Envelope
+
+All error responses use a consistent JSON envelope, regardless of the error type:
+
+```json
+{
+  "error": {
+    "code": "VALIDATION_ERROR",
+    "message": "Request body validation failed.",
+    "details": [
+      {
+        "field": "email",
+        "issue": "Must be a valid email address."
+      }
+    ]
+  }
+}
+```
+
+<ResponseField name="error.code" type="string">
+  A machine-readable error code string. Use this for programmatic error handling rather than parsing the `message`.
+</ResponseField>
+
+<ResponseField name="error.message" type="string">
+  A human-readable summary of the error, safe to display to end users in most cases.
+</ResponseField>
+
+<ResponseField name="error.details" type="array">
+  Optional array of granular error details, typically used for validation errors. Each entry contains a `field` and an `issue` description. May be `null` or absent for non-validation errors.
+</ResponseField>
+
+**Common error codes:**
+
+| HTTP Status | `error.code` | Cause |
+|---|---|---|
+| `400` | `VALIDATION_ERROR` | Request body or query params failed validation |
+| `401` | `UNAUTHORIZED` | Missing, invalid, or expired access token |
+| `403` | `FORBIDDEN` | Token is valid but lacks required permissions |
+| `404` | `NOT_FOUND` | Resource does not exist or is not accessible to the caller |
+| `409` | `CONFLICT` | Duplicate resource (e.g., email already registered) |
+| `422` | `UNPROCESSABLE` | Request is well-formed but semantically invalid |
+| `429` | `RATE_LIMITED` | Too many requests — see rate limiting below |
+| `500` | `INTERNAL_ERROR` | Unexpected server error (a unique `requestId` is logged) |
+
+---
+
+## Rate Limiting
+
+To protect the API from abuse, rate limits are applied per authenticated user (or per IP for unauthenticated endpoints).
+
+**Default limits:**
+
+| Endpoint group | Limit |
+|---|---|
+| Authentication (`/auth/*`) | 10 requests / minute |
+| Read endpoints (`GET`) | 300 requests / minute |
+| Write endpoints (`POST`, `PUT`, `DELETE`) | 60 requests / minute |
+
+When a rate limit is exceeded, the API returns `429 Too Many Requests` with the following headers:
+
+```
+X-RateLimit-Limit: 60
+X-RateLimit-Remaining: 0
+X-RateLimit-Reset: 1717243260
+Retry-After: 47
+```
+
+| Header | Description |
+|---|---|
+| `X-RateLimit-Limit` | The maximum number of requests allowed in the current window |
+| `X-RateLimit-Remaining` | Requests remaining in the current window |
+| `X-RateLimit-Reset` | Unix timestamp (seconds) when the current window resets |
+| `Retry-After` | Seconds to wait before retrying |
+
+All successful responses also include `X-RateLimit-Limit` and `X-RateLimit-Remaining` so clients can monitor their consumption proactively.

@@ -1,0 +1,209 @@
+---
+title: "Week 4: Caching, Error Handling, and API Polish"
+sidebarTitle: "Week 4"
+description: "The fourth week: adding Redis caching, building a consistent error-handling layer, polishing the API surface, and preparing for the first external review."
+---
+
+# Week 4: Caching, Error Handling, and API Polish
+
+A month in. The core of the API is working, tested, and reasonably fast. This week we shifted from building features to making the product feel like something you'd actually want to integrate against — consistent error messages, predictable caching behavior, and an OpenAPI spec that doesn't make other engineers cry.
+
+It was unglamorous work. It was also some of the most valuable work we've done.
+
+---
+
+## Goals for the Week
+
+- Add Redis caching for the most-read endpoints
+- Standardize error responses across the entire API surface
+- Write the OpenAPI spec (or generate it) for the external review
+- Fix the remaining rough edges before someone outside the team touches this
+
+---
+
+## What We Built
+
+### Redis Caching
+
+We added Redis as a caching layer for `GET /projects` and `GET /projects/:id` — the two endpoints that get hammered most in load tests and will be the most frequently called in real usage.
+
+The cache implementation wraps the database call: check the cache first, fall back to Postgres if it's a miss, then populate the cache for next time.
+
+```typescript
+// src/cache/projects.ts
+import { redis } from "../lib/redis";
+import { prisma } from "../lib/prisma";
+
+const TTL_SECONDS = 300; // 5 minutes
+
+function projectListKey(userId: string): string {
+  return `projects:list:${userId}`;
+}
+
+function projectKey(projectId: string): string {
+  return `projects:item:${projectId}`;
+}
+
+export async function getCachedProjectList(userId: string) {
+  const cached = await redis.get(projectListKey(userId));
+  if (cached) return JSON.parse(cached);
+
+  const projects = await prisma.project.findMany({
+    where: { userId },
+    orderBy: { createdAt: "desc" },
+    include: { _count: { select: { tasks: true } } },
+  });
+
+  await redis.setex(projectListKey(userId), TTL_SECONDS, JSON.stringify(projects));
+  return projects;
+}
+
+export async function invalidateProjectCache(userId: string, projectId?: string) {
+  const keys = [projectListKey(userId)];
+  if (projectId) keys.push(projectKey(projectId));
+  await redis.del(...keys);
+}
+```
+
+On write operations (`POST`, `PATCH`, `DELETE`), we call `invalidateProjectCache` so the next read reflects the change. TTL is 5 minutes — long enough to take load off the database, short enough that stale data isn't a real concern for this use case.
+
+### Standardized Error Handling
+
+Before this week, error responses looked different depending on which handler threw them. Some returned `{ message: "..." }`, others `{ error: "..." }`, and validation errors had their own bespoke format. For an external developer trying to integrate, this is a nightmare.
+
+We landed on a consistent error envelope and a centralized error handler:
+
+```typescript
+// src/lib/errors.ts
+
+export interface ApiError {
+  error: {
+    code: string;
+    message: string;
+    details?: Record<string, unknown>;
+  };
+}
+
+export class AppError extends Error {
+  constructor(
+    public readonly statusCode: number,
+    public readonly code: string,
+    message: string,
+    public readonly details?: Record<string, unknown>
+  ) {
+    super(message);
+    this.name = "AppError";
+  }
+}
+
+// Fastify error handler (registered in app.ts)
+export function errorHandler(
+  error: unknown,
+  request: FastifyRequest,
+  reply: FastifyReply
+) {
+  if (error instanceof AppError) {
+    return reply.status(error.statusCode).send({
+      error: {
+        code: error.code,
+        message: error.message,
+        ...(error.details ? { details: error.details } : {}),
+      },
+    } satisfies ApiError);
+  }
+
+  // Unhandled errors become 500s — log the full error internally
+  request.log.error(error);
+  return reply.status(500).send({
+    error: {
+      code: "INTERNAL_ERROR",
+      message: "An unexpected error occurred.",
+    },
+  });
+}
+```
+
+Now every error in the system flows through one place. Handlers throw `AppError`, the centralized handler formats it, and the client always gets the same shape:
+
+```json
+{
+  "error": {
+    "code": "PROJECT_NOT_FOUND",
+    "message": "No project found with the given ID.",
+    "details": {
+      "projectId": "proj_abc123"
+    }
+  }
+}
+```
+
+This made writing the OpenAPI spec dramatically easier — error responses are now predictable and we only had to document the envelope once.
+
+### OpenAPI Spec
+
+We used Fastify's `@fastify/swagger` plugin to generate the OpenAPI 3.1 spec from route schemas we'd already written for validation. After a few hours of filling in descriptions and examples, we had a `openapi.json` that documents all 9 endpoints with request/response schemas and error codes.
+
+---
+
+## Blockers
+
+**Redis connection pooling gotchas.** We initially used `ioredis` without configuring a connection pool, which meant every Lambda cold start (we're targeting a serverless deployment) opened a new connection. Redis's default max connections is generous, but a bursty traffic pattern could exhaust it quickly. We switched to a lazy singleton pattern with `ioredis`'s built-in reconnect logic and added an explicit `maxRetriesPerRequest` limit so connection failures fail fast rather than hang.
+
+**Cache invalidation was harder than expected.** The simple case — invalidate the project list when a project is created or deleted — was fine. The tricky case: invalidating correctly when a *task* is updated. A task change doesn't update the project's `updatedAt` field, but it does change data that appears on the project detail page. We had to make task mutation handlers call `invalidateProjectCache(userId, projectId)` explicitly, which required passing `userId` through more layers of the call stack than we liked.
+
+<Tip>
+  Cache invalidation is hard not because the logic is complex, but because it
+  requires you to track every path through your code that modifies a piece of
+  data. Build a convention early: every mutation handler is *responsible* for
+  invalidating its own cache keys before returning. If you let this become
+  ad-hoc, you will have stale-cache bugs that are miserable to reproduce.
+</Tip>
+
+---
+
+## Decisions Made
+
+<Accordion title="Decision: Standard error envelope {error: {code, message, details}}">
+  We evaluated a few conventions (RFC 7807 Problem Details, JSON:API errors,
+  rolling our own) and landed on a simple custom envelope. RFC 7807 is a solid
+  standard but added more fields than we needed, and `details` gives us a
+  flexible escape hatch for structured validation errors without committing to a
+  complex schema. The `code` field is a machine-readable string (e.g.,
+  `PROJECT_NOT_FOUND`) so clients can branch on error type without parsing the
+  human-readable `message`.
+</Accordion>
+
+<Accordion title="Decision: 5-minute cache TTL for project resources">
+  Five minutes is a judgment call. For a task-management app, seeing data that's
+  up to 5 minutes stale is generally acceptable — this isn't a financial feed.
+  The TTL gives us meaningful cache hit rates under normal usage patterns while
+  keeping the invalidation logic simple. High-frequency writes (many task
+  updates in a short window) will produce more cache misses, which is the right
+  behavior — those users are actively working and need fresh data.
+</Accordion>
+
+<Accordion title="Decision: User-scoped cache keys">
+  Cache keys include the `userId` (e.g., `projects:list:user_abc123`) so one
+  user's cache can never contaminate another's. This is obvious in retrospect
+  but easy to get wrong in a hurry. There is no scenario where it's acceptable
+  to return cached data from User A to User B.
+</Accordion>
+
+---
+
+## Next Steps
+
+The API is in a state we're comfortable showing to people who didn't build it. Here's what's on deck for the coming weeks:
+
+1. **External review** — a colleague from another team is doing a first-pass review of the API surface and docs next week. Fresh eyes will find things we've gone blind to.
+2. **Async jobs** — some operations (email notifications, data exports) shouldn't happen in the request lifecycle. We need a job queue.
+3. **Blog post** — we've been logging this publicly, it's time to write up what we've learned in a form other teams can actually use.
+
+<Note>
+  **External review is scheduled for next week.** If you're reading this and
+  want to give us feedback on the API before then, open an issue or send a DM.
+  We'd rather hear hard feedback now than after we've built three more features
+  on top of a bad foundation.
+</Note>
+
+Four weeks in. The foundation is solid. Time to build something on top of it.

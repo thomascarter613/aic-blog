@@ -1,0 +1,211 @@
+---
+title: "Configuration Reference for the API Server"
+sidebarTitle: "Configuration"
+description: "All available environment variables and configuration options for running the API — from database connections to JWT settings and cache TTLs."
+---
+
+The API is configured entirely through environment variables following the [12-Factor App](https://12factor.net/config) methodology. This page documents every available variable, its type, default value, and expected behaviour.
+
+All variables are read at startup from the process environment (or a `.env` file in development via `dotenv`). The application will fail fast with a descriptive error if a required variable is missing or invalid.
+
+<Warning>
+  **Never commit secrets to version control.** `JWT_SECRET`, `DATABASE_URL`, and any credentials must be supplied through a secrets manager (AWS Secrets Manager, HashiCorp Vault, Doppler, etc.) or your platform's environment injection in production. The `.env` file is listed in `.gitignore` for this reason — double-check before committing.
+</Warning>
+
+---
+
+## Database
+
+Configuration for the PostgreSQL connection pool managed by Prisma.
+
+<ParamField body="DATABASE_URL" type="string" required>
+  Full PostgreSQL connection string in the format `postgresql://USER:PASSWORD@HOST:PORT/DATABASE`. This is the only variable Prisma reads directly.
+
+  ```bash
+  DATABASE_URL="postgresql://app_user:s3cr3t@localhost:5432/myapp_prod"
+  ```
+
+  For SSL-enabled managed databases (e.g., AWS RDS, Supabase), append `?sslmode=require`:
+
+  ```bash
+  DATABASE_URL="postgresql://app_user:s3cr3t@db.example.com:5432/myapp_prod?sslmode=require"
+  ```
+</ParamField>
+
+<ParamField body="DB_POOL_SIZE" type="integer" default="10">
+  Maximum number of concurrent connections Prisma keeps open in the connection pool. Increase this for high-throughput workloads; lower it if your database plan has a connection limit.
+
+  ```bash
+  DB_POOL_SIZE=20
+  ```
+
+  The recommended value is `(number of CPU cores × 2) + effective_spindle_count`. For most cloud instances, `10–20` is a safe range.
+</ParamField>
+
+<ParamField body="DB_TIMEOUT" type="integer" default="5000">
+  Maximum time in **milliseconds** to wait for a connection from the pool before throwing a timeout error. If a connection isn't available within this window, the request fails with a `503 Service Unavailable`.
+
+  ```bash
+  DB_TIMEOUT=10000  # 10 seconds
+  ```
+</ParamField>
+
+---
+
+## Authentication
+
+Variables controlling JWT token generation, signing, and expiry.
+
+<ParamField body="JWT_SECRET" type="string" required>
+  A secret string used to sign and verify JWTs with the HS256 algorithm. Must be at least 32 characters; 64+ hex characters is strongly recommended.
+
+  Generate a secure value:
+
+  ```bash
+  node -e "console.log(require('crypto').randomBytes(64).toString('hex'))"
+  ```
+
+  Rotating this secret invalidates **all** currently-issued tokens. Plan rotations accordingly.
+</ParamField>
+
+<ParamField body="ACCESS_TOKEN_EXPIRY" type="string" default="15m">
+  Lifespan of a short-lived access token. Accepts any value parseable by the [ms](https://github.com/vercel/ms) library: `"15m"`, `"1h"`, `"2h"`, etc.
+
+  Shorter expiry windows reduce the blast radius of a leaked token at the cost of more frequent refresh-token exchanges. `15m` is the recommended default.
+
+  ```bash
+  ACCESS_TOKEN_EXPIRY="15m"
+  ```
+</ParamField>
+
+<ParamField body="REFRESH_TOKEN_EXPIRY" type="string" default="30d">
+  Lifespan of the long-lived refresh token stored in a `HttpOnly` cookie or secure storage. Once expired, the user must re-authenticate with their credentials.
+
+  ```bash
+  REFRESH_TOKEN_EXPIRY="30d"
+  ```
+</ParamField>
+
+---
+
+## Cache
+
+Configuration for the Redis connection and caching behaviour.
+
+<ParamField body="REDIS_URL" type="string" required>
+  Redis connection URL. Supports both plain (`redis://`) and TLS (`rediss://`) protocols.
+
+  ```bash
+  # Local development
+  REDIS_URL="redis://localhost:6379"
+
+  # Authenticated instance
+  REDIS_URL="redis://:yourpassword@redis.example.com:6379"
+
+  # TLS (e.g., Redis Cloud, Upstash)
+  REDIS_URL="rediss://default:yourpassword@hostname.upstash.io:6380"
+  ```
+</ParamField>
+
+<ParamField body="CACHE_TTL_SECONDS" type="integer" default="300">
+  Default time-to-live in **seconds** for cached entries. After this duration, a cache miss triggers a fresh database read and the entry is re-cached.
+
+  Individual cache calls may override this default by passing an explicit TTL.
+
+  ```bash
+  CACHE_TTL_SECONDS=600  # 10 minutes
+  ```
+</ParamField>
+
+<ParamField body="CACHE_MAX_KEYS" type="integer" default="10000">
+  Soft limit on the total number of keys the application will store. Once this limit is approached, the least-recently-used (LRU) eviction policy kicks in. This is enforced at the application level, not at the Redis server level.
+
+  ```bash
+  CACHE_MAX_KEYS=50000
+  ```
+</ParamField>
+
+---
+
+## Server
+
+General HTTP server and runtime configuration.
+
+<ParamField body="PORT" type="integer" default="3000">
+  The TCP port the HTTP server binds to. Most container platforms (Heroku, Railway, Render) inject this automatically; set it explicitly when running outside a managed platform.
+
+  ```bash
+  PORT=8080
+  ```
+</ParamField>
+
+<ParamField body="NODE_ENV" type="string" default="development">
+  Runtime environment identifier. Accepted values: `"development"`, `"test"`, `"production"`.
+
+  - `"development"` — enables verbose logging, pretty-printed JSON responses, and Prisma query logs.
+  - `"test"` — disables logging, uses an isolated test database.
+  - `"production"` — enables JSON-structured logs, disables stack traces in error responses, and activates all performance optimisations.
+
+  ```bash
+  NODE_ENV="production"
+  ```
+</ParamField>
+
+<ParamField body="LOG_LEVEL" type="string" default="info">
+  Minimum severity level for log output. Accepted values (in ascending severity): `"debug"`, `"info"`, `"warn"`, `"error"`.
+
+  In production, `"info"` or `"warn"` is recommended to reduce log volume and cost.
+
+  ```bash
+  LOG_LEVEL="warn"
+  ```
+</ParamField>
+
+<ParamField body="CORS_ORIGINS" type="string" default="*">
+  Comma-separated list of allowed CORS origins. In production, **always** restrict this to your known frontend domains instead of using the wildcard `*`.
+
+  ```bash
+  # Development (permissive)
+  CORS_ORIGINS="*"
+
+  # Production (explicit allowlist)
+  CORS_ORIGINS="https://app.example.com,https://admin.example.com"
+  ```
+
+  The value is parsed at startup and passed directly to the `cors` middleware's `origin` option.
+</ParamField>
+
+---
+
+## Full `.env.example`
+
+A canonical reference file is maintained at the repository root:
+
+```bash .env.example
+# ── Database ──────────────────────────────────────────────────────────────────
+DATABASE_URL="postgresql://postgres:password@localhost:5432/myapp_dev"
+DB_POOL_SIZE=10
+DB_TIMEOUT=5000
+
+# ── Auth ──────────────────────────────────────────────────────────────────────
+JWT_SECRET="replace-with-a-secure-random-string"
+ACCESS_TOKEN_EXPIRY="15m"
+REFRESH_TOKEN_EXPIRY="30d"
+
+# ── Cache ─────────────────────────────────────────────────────────────────────
+REDIS_URL="redis://localhost:6379"
+CACHE_TTL_SECONDS=300
+CACHE_MAX_KEYS=10000
+
+# ── Server ────────────────────────────────────────────────────────────────────
+PORT=3000
+NODE_ENV="development"
+LOG_LEVEL="debug"
+CORS_ORIGINS="*"
+```
+
+Copy this to `.env` and fill in your real values before running the application:
+
+```bash
+cp .env.example .env
+```

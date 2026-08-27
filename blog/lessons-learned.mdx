@@ -1,0 +1,113 @@
+---
+title: "Hard Lessons Learned Building This Project"
+sidebarTitle: "Lessons Learned"
+description: "Honest reflections on mistakes made, pivots taken, and insights gained throughout the project — from premature optimization to underestimating documentation."
+---
+
+# Hard Lessons Learned Building This Project
+
+There's a particular kind of engineering post that only talks about what went right — the clean architecture, the brilliant optimization, the smooth launch. This isn't that post. What follows are the real lessons from building this project: the things we got wrong, the mistakes we repeated, the moments we wished we'd known better, and what we did about them.
+
+We're sharing this because we've learned more from reading other teams' honest retrospectives than from any number of "how we scaled to N users" victory laps.
+
+## Lesson 1: We Optimized Things That Didn't Matter
+
+The first major lesson arrived early and cost us weeks. Before the system had real users, we spent considerable time optimizing a data processing pipeline that we expected to be a bottleneck. We profiled hypothetical loads, rewrote hot paths in tighter loops, and introduced caching at multiple layers.
+
+<Warning>
+  Optimizing before you have real production traffic is usually a form of procrastination with extra steps. The bottlenecks you imagine are almost never the bottlenecks you get.
+</Warning>
+
+When real users arrived, the bottleneck was somewhere we hadn't looked: database connection pool exhaustion under concurrent load. The pipeline we'd spent weeks tuning was called infrequently and ran in milliseconds. We'd built a faster car while the road was blocked.
+
+The fix was straightforward once we identified it — tuning pool sizes and introducing a queue for burst traffic. It took two days. The prior "optimization" work had taken three weeks and added substantial complexity we later had to remove.
+
+**What we do now:** No performance work without a profiler attached to real (or realistically simulated) production traffic. Hypothesis first, measure second, optimize third.
+
+## Lesson 2: Testing Debt Accrues Faster Than Technical Debt
+
+We told ourselves early on that we'd "write tests later, once the API stabilized." That stabilization never came in a clean, discrete moment — the API evolved continuously, and the test suite never caught up.
+
+<Warning>
+  "We'll write tests once things settle down" is the engineering equivalent of "we'll start saving money next month." The right time is always now.
+</Warning>
+
+The consequence wasn't dramatic at first. Individual developers ran manual checks, code review caught obvious regressions, and things mostly worked. Then we started moving faster and the manual checks got skipped. A refactor broke a subtle edge case in the billing calculation logic. We caught it in production.
+
+The refactor that caused the bug was well-intentioned. The before looked like this:
+
+```typescript
+// Before: billing logic scattered and stateful
+function calculateInvoiceTotal(items: LineItem[]): number {
+  let total = 0;
+  for (const item of items) {
+    if (item.type === "seat") {
+      total += item.quantity * SEAT_PRICE;
+      if (item.quantity > 10) total -= BULK_DISCOUNT;  // ← silent logic
+    } else {
+      total += item.unitPrice * item.quantity;
+    }
+  }
+  return total;
+}
+```
+
+```typescript
+// After: pure, composable, and testable
+function calculateSeatLineItem(item: SeatLineItem): number {
+  const subtotal = item.quantity * SEAT_PRICE;
+  const discount = item.quantity > 10 ? BULK_DISCOUNT : 0;
+  return subtotal - discount;
+}
+
+function calculateLineItem(item: LineItem): number {
+  if (item.type === "seat") return calculateSeatLineItem(item);
+  return item.unitPrice * item.quantity;
+}
+
+function calculateInvoiceTotal(items: LineItem[]): number {
+  return items.reduce((sum, item) => sum + calculateLineItem(item), 0);
+}
+```
+
+The refactored version is easier to read, easier to test, and easier to modify. It also made the billing bug immediately visible in the first unit test we wrote for it. We should have written that test six months earlier.
+
+<Tip>
+  If a function is hard to write a test for, that's usually a signal that the function is doing too much. Let the tests tell you when to refactor, not the other way around.
+</Tip>
+
+## Lesson 3: Documentation Is a Product, Not an Afterthought
+
+We underestimated the cost of poor documentation twice over: once when new contributors spent hours reverse-engineering decisions that should have been written down, and again when we tried to write documentation retroactively and discovered we'd forgotten the context that made decisions make sense.
+
+The painful truth is that documentation written six months after a decision is actually second-hand documentation — it describes the outcome but rarely captures the reasoning. "We use a connection pool of size 25" is useless without "because we're on a t3.medium with a max of 30 connections, and we reserve 5 for admin tooling."
+
+<Tip>
+  Write the "why" at the same time you write the code. A three-sentence comment explaining the reasoning behind a non-obvious decision will save future contributors (including you) far more time than it costs.
+</Tip>
+
+We've since adopted a lightweight Architecture Decision Record (ADR) format — a short Markdown file for any significant technical choice that captures the context, the options considered, the decision made, and the trade-offs accepted. It's not bureaucracy; it's institutional memory.
+
+## Lesson 4: Scope Creep Is Invisible Until It Isn't
+
+Features didn't arrive in a dramatic "let's rebuild everything" moment. They arrived as reasonable-sounding additions: "can we also support X?" and "while we're here, let's add Y." Each one seemed small. The cumulative weight wasn't.
+
+We shipped a milestone six weeks late not because any single feature was underestimated, but because we'd agreed to fifteen percent more scope in each of a dozen planning conversations. By the time we measured the total, the ship date had drifted by a month and a half without a single person having made a conscious decision to delay.
+
+<Warning>
+  Scope creep doesn't ask for permission. It accumulates through individually reasonable decisions made without visibility into the aggregate. Track scope changes explicitly, even small ones.
+</Warning>
+
+The intervention that helped most was ruthlessly distinguishing between "needed to ship" and "nice to have at launch." We started keeping a public backlog of features deferred from the current milestone — which made deferring things feel productive rather than like failure, and gave us a clear place to put good ideas that weren't right for right now.
+
+## Lesson 5: Technical Debt Has Compound Interest
+
+We allowed a particularly tangled authentication middleware to accumulate complexity over about eight months because it "mostly worked" and touching it felt risky. By the time we addressed it, the debt had compound-interested its way into every route handler in the codebase. The refactor that should have taken a week took three, and required careful coordination across the entire team.
+
+Technical debt isn't inherently bad — sometimes you borrow deliberately to move faster. The problem is when borrowing becomes the default and repayment never gets scheduled. We now treat significant debt items as first-class backlog entries with the same priority weighting as features, not as things to address "someday."
+
+---
+
+If there's a meta-lesson underneath all of these, it's this: **most engineering problems are legibility problems**. The premature optimization happened because load characteristics weren't visible. The testing debt grew because coverage wasn't tracked. Scope crept because changes weren't recorded. When you make the right information easy to see, the right decisions tend to follow.
+
+We're still learning. But writing it down is a start.

@@ -1,0 +1,147 @@
+---
+title: "API Architecture and System Design"
+sidebarTitle: "Architecture"
+description: "An overview of the system architecture — the layers of the stack, how requests flow through the API, and the key infrastructure components."
+---
+
+## Overview
+
+This API is a stateless **REST service** built on Node.js and TypeScript, backed by a PostgreSQL relational database and a Redis cache layer. The system is designed around a clean separation of concerns: each layer has a single responsibility, and request processing follows a consistent, predictable pipeline from ingress to response.
+
+Understanding the architecture helps you reason about latency, consistency, failure modes, and how to structure integrations that hold up under real-world conditions.
+
+---
+
+## The Tech Stack
+
+| Layer | Technology | Role |
+|---|---|---|
+| **Runtime** | Node.js 20 + TypeScript | HTTP server, business logic |
+| **Framework** | Express.js | Routing, middleware pipeline |
+| **Database** | PostgreSQL 15 | Durable relational data storage |
+| **Cache** | Redis 7 | In-memory caching, session data |
+| **Auth** | JWT (RS256) | Stateless authentication tokens |
+| **Validation** | Zod | Request schema validation |
+| **ORM** | Prisma | Type-safe database access |
+
+The combination of TypeScript throughout and Zod validation at the boundary means that malformed requests are rejected early — before they ever touch the database.
+
+---
+
+## System Layers
+
+The service is organized into five distinct layers, each with a narrow responsibility:
+
+```
+┌─────────────────────────────────────────────────────┐
+│                    CLIENT / CONSUMER                │
+│        (web app, mobile app, CLI, service)          │
+└──────────────────────┬──────────────────────────────┘
+                       │ HTTPS request
+                       ▼
+┌─────────────────────────────────────────────────────┐
+│                 TRANSPORT LAYER                     │
+│           TLS termination, rate limiting            │
+│           (load balancer / reverse proxy)           │
+└──────────────────────┬──────────────────────────────┘
+                       │
+                       ▼
+┌─────────────────────────────────────────────────────┐
+│               MIDDLEWARE PIPELINE                   │
+│  ┌──────────────────────────────────────────────┐  │
+│  │  1. Request logging (correlation ID attach)  │  │
+│  │  2. Body parsing & content-type validation   │  │
+│  │  3. JWT verification & user context inject   │  │
+│  │  4. Input schema validation (Zod)            │  │
+│  │  5. Permission / authorization checks        │  │
+│  └──────────────────────────────────────────────┘  │
+└──────────────────────┬──────────────────────────────┘
+                       │
+                       ▼
+┌─────────────────────────────────────────────────────┐
+│               ROUTE HANDLERS / CONTROLLERS          │
+│     Parse request → call service layer → format     │
+│                      response                       │
+└──────────┬──────────────────────────┬───────────────┘
+           │                          │
+           ▼                          ▼
+┌──────────────────┐       ┌─────────────────────────┐
+│   SERVICE LAYER  │       │      CACHE LAYER         │
+│  Business logic, │◄─────►│  Redis: read-through     │
+│  orchestration   │       │  cache for GET requests  │
+└────────┬─────────┘       └─────────────────────────┘
+         │
+         ▼
+┌─────────────────────────────────────────────────────┐
+│                  DATA ACCESS LAYER                  │
+│          Prisma ORM → PostgreSQL queries            │
+└─────────────────────────────────────────────────────┘
+```
+
+---
+
+## Request Lifecycle
+
+Here is what happens, step by step, when a client sends an authenticated `GET /v1/items` request:
+
+### 1. Ingress and TLS Termination
+
+The request arrives at the load balancer or reverse proxy (nginx), which terminates TLS. The proxy forwards the plaintext HTTP request to the application server along with a set of trusted headers (`X-Forwarded-For`, `X-Request-ID`).
+
+### 2. Middleware Pipeline
+
+The Express middleware pipeline processes the request in sequence:
+
+- **Correlation ID** — A unique `request_id` is attached to the request context and will appear in all logs and in the response `meta` block
+- **Body parsing** — The request body is parsed as JSON; requests with invalid content types are rejected immediately with `415 Unsupported Media Type`
+- **JWT verification** — The `Authorization: Bearer <token>` header is extracted. The token's signature is verified using the public RS256 key. Expired or malformed tokens are rejected with `401 Unauthorized` before any handler runs
+- **Schema validation** — Query parameters and path parameters are validated against Zod schemas. Invalid inputs return `400 Bad Request` with a structured error body listing every failing field
+- **Authorization** — The verified user identity is checked against the resource being accessed. Ownership and permission rules are enforced here
+
+### 3. Route Handler
+
+The matched route handler receives a fully trusted, fully validated request. It calls into the **service layer** to execute the business operation. Handlers themselves contain no business logic — they exist only to translate HTTP input into service calls and format responses.
+
+### 4. Cache Lookup (GET requests)
+
+Before querying the database, the service layer checks **Redis** for a cached response using a deterministic cache key (e.g., `items:usr_01HXYZ:list:cursor=null:limit=20`). If a cache hit occurs, the response is returned immediately without a database round trip.
+
+Cache TTLs are set conservatively (30–300 seconds depending on resource type). Write operations (`POST`, `PUT`, `PATCH`, `DELETE`) always **invalidate** the relevant cache keys immediately.
+
+### 5. Database Query
+
+On a cache miss, Prisma constructs a parameterized SQL query and executes it against the PostgreSQL primary. Read-heavy operations that can tolerate slight staleness (up to a few seconds) are routed to a read replica.
+
+### 6. Response Formatting
+
+The handler wraps the result in the standard response envelope and returns it to the client. The correlation ID is included in the response body. On error, a structured error envelope is returned with a machine-readable code and human-readable message.
+
+---
+
+## Key Infrastructure Components
+
+### PostgreSQL
+
+The primary data store. The schema uses UUIDs for all primary keys and enforces foreign key constraints at the database level. Migrations are managed with Prisma Migrate and applied during the deployment process — never manually.
+
+Connection pooling is handled by **PgBouncer** in transaction mode, which keeps the number of open database connections bounded even under high API concurrency.
+
+### Redis
+
+Used for two purposes: **response caching** for read-heavy list and detail endpoints, and **refresh token storage** (tokens are stored with a TTL matching their expiry, allowing instant revocation by deleting the key).
+
+Redis is configured in a primary/replica setup. Writes go to the primary; reads for caching come from a replica.
+
+### JWT (RS256)
+
+The API uses **asymmetric JWT signing** (RS256) — tokens are signed with a private key held by the auth service and verified using a public key that can be distributed freely. This allows future services to verify tokens independently without holding the signing secret.
+
+### Rate Limiting
+
+Rate limits are enforced at the middleware layer using a sliding window counter stored in Redis. Limits are applied per API key, not per IP, so clients operating behind NAT or proxies are not penalized.
+
+---
+
+<Note>
+  **API Versioning Strategy:** The API is versioned via URL path prefix (`/v1`, `/v2`). Minor, backward-compatible additions (new optional fields, new endpoints) are made within the current version without a version bump. Breaking changes (field removals, behavior changes, endpoint restructuring) always introduce a new version prefix. Old versions are supported for a minimum of **12 months** after a new version is released.
+</Note>

@@ -1,0 +1,277 @@
+---
+title: "Core Concepts: Resources, Auth, and Pagination"
+sidebarTitle: "Core Concepts"
+description: "The fundamental concepts behind the API — resources and their relationships, authentication model, pagination approach, and error handling conventions."
+---
+
+## Overview
+
+Before working with individual endpoints, it helps to understand the mental model the API is built around. This page explains the five concepts that underpin every interaction: how resources are structured, how authentication works, how large result sets are navigated, how rate limits are applied, and what error responses look like.
+
+---
+
+<AccordionGroup>
+
+<Accordion title="Resources" icon="cube">
+
+### What Is a Resource?
+
+A **resource** is any addressable entity in the API — a User, an Item, a Collection, or a Tag. Each resource type has its own canonical URL pattern, a fixed set of fields, and a consistent set of operations available on it.
+
+Resources follow a hierarchical structure. For example:
+
+```
+/v1/collections          → Collection list (owned by the authenticated user)
+/v1/collections/:id      → A single Collection
+/v1/collections/:id/items → Items within a Collection
+/v1/items/:id            → A single Item (may belong to one Collection)
+```
+
+### Resource Shape
+
+Every resource response is wrapped in a **data envelope**:
+
+```json
+{
+  "data": {
+    "id": "itm_01HXYZABCDEFGHIJ",
+    "title": "Example item",
+    "status": "active",
+    "created_at": "2024-11-15T10:35:22.411Z",
+    "updated_at": "2024-11-15T10:35:22.411Z"
+  },
+  "meta": {
+    "request_id": "req_7f3b2a1c8d"
+  }
+}
+```
+
+List responses additionally include a `pagination` object alongside `data`:
+
+```json
+{
+  "data": [ ...resources ],
+  "pagination": {
+    "total": 142,
+    "limit": 20,
+    "has_more": true,
+    "next_cursor": "cur_eyJpZCI6Iml0bV8wMSJ9"
+  },
+  "meta": {
+    "request_id": "req_7f3b2a1c8d"
+  }
+}
+```
+
+### Resource IDs
+
+All resource IDs are **prefixed UUIDs** — a short lowercase prefix indicating the resource type followed by a [ULID](https://github.com/ulid/spec)-style identifier:
+
+| Prefix | Resource |
+|---|---|
+| `usr_` | User |
+| `itm_` | Item |
+| `col_` | Collection |
+| `tag_` | Tag |
+
+IDs are stable, globally unique, and safe to store as foreign keys in your own database.
+
+### Ownership and Scope
+
+Resources are always scoped to the authenticated user. A `GET /v1/items` call returns only items owned by the token holder — there is no way to accidentally access another user's data.
+
+</Accordion>
+
+<Accordion title="Authentication Model" icon="lock">
+
+### JWT Access and Refresh Tokens
+
+The API uses a **two-token authentication model**:
+
+| Token | Lifetime | Purpose |
+|---|---|---|
+| **Access token** | 1 hour | Authorizes individual API requests |
+| **Refresh token** | 30 days | Obtains new access tokens without re-authentication |
+
+This pattern keeps access tokens short-lived (minimizing the blast radius of a leaked token) while keeping sessions persistent (users don't re-authenticate hourly).
+
+### Obtaining Tokens
+
+Exchange an API key for a token pair by calling `POST /v1/auth/token`:
+
+```bash
+curl -X POST https://api.example.com/v1/auth/token \
+  -H "Content-Type: application/json" \
+  -d '{"api_key": "ek_live_..."}'
+```
+
+For user-initiated login, call `POST /v1/auth/login` with email and password credentials.
+
+### Using the Access Token
+
+Attach the access token as a **Bearer token** in the `Authorization` header on every request:
+
+```
+Authorization: Bearer eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9...
+```
+
+Requests without a valid, non-expired access token receive a `401 Unauthorized` response.
+
+### Token Refresh
+
+When an access token expires, use the refresh token to obtain a new pair:
+
+```bash
+curl -X POST https://api.example.com/v1/auth/refresh \
+  -H "Content-Type: application/json" \
+  -d '{"refresh_token": "rt_9f3b2a1c..."}'
+```
+
+Refresh tokens are **single-use** — each call to `/auth/refresh` returns a new access token *and* a new refresh token. The old refresh token is immediately invalidated. This rolling window scheme limits the risk of refresh token theft.
+
+### Token Revocation
+
+To explicitly invalidate a session (e.g., on user logout), call `POST /v1/auth/revoke` with the refresh token. This deletes the token from the Redis store immediately — even if the access token hasn't expired yet, it will be rejected on the next request.
+
+### RS256 Signing
+
+Tokens are signed with an **asymmetric RS256 key pair**. The private signing key never leaves the auth service; the public verification key is available at `GET /v1/.well-known/jwks.json` for any service that needs to verify tokens independently.
+
+</Accordion>
+
+<Accordion title="Pagination" icon="table-list">
+
+### Cursor-Based Pagination
+
+The API uses **cursor-based pagination** for all list endpoints. Cursors are opaque, base64-encoded strings that encode the position of the last item seen. This approach is stable under concurrent writes — items won't shift between pages as new records are created, unlike offset pagination.
+
+### Parameters
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `limit` | integer | `20` | Number of results per page (max `100`) |
+| `cursor` | string | — | Opaque cursor from the previous page's `next_cursor` |
+| `sort` | string | `created_at` | Field to sort by (`created_at`, `updated_at`, `title`) |
+| `order` | string | `desc` | Sort direction: `asc` or `desc` |
+
+### Fetching the First Page
+
+```bash
+curl "https://api.example.com/v1/items?limit=20&sort=created_at&order=desc" \
+  -H "Authorization: Bearer $ACCESS_TOKEN"
+```
+
+### Fetching the Next Page
+
+Use the `next_cursor` value from the previous response:
+
+```bash
+curl "https://api.example.com/v1/items?limit=20&cursor=cur_eyJpZCI6Iml0bV8wMSJ9" \
+  -H "Authorization: Bearer $ACCESS_TOKEN"
+```
+
+If `has_more` is `false` in the pagination object, you've reached the last page. A null `next_cursor` also indicates no further pages exist.
+
+### Filters
+
+Most list endpoints support additional query parameters for filtering:
+
+```
+GET /v1/items?status=active&priority=high&tag=quickstart
+```
+
+Filters are applied before cursor pagination, so result counts remain stable as you page through.
+
+</Accordion>
+
+<Accordion title="Rate Limiting" icon="gauge-high">
+
+### How Rate Limits Work
+
+Rate limits are enforced per **API key** using a **sliding window counter** stored in Redis. The window size and request limit depend on your plan tier.
+
+| Tier | Requests per minute | Burst allowance |
+|---|---|---|
+| **Free** | 60 | 10 |
+| **Pro** | 600 | 100 |
+| **Enterprise** | Custom | Custom |
+
+Limits are applied per API key, not per IP address. If you share an API key across multiple clients or servers, all of their requests count toward the same quota.
+
+### Response Headers
+
+Every API response includes rate limit headers so you can monitor consumption:
+
+```
+X-RateLimit-Limit: 600
+X-RateLimit-Remaining: 587
+X-RateLimit-Reset: 1700000060
+```
+
+`X-RateLimit-Reset` is a Unix timestamp indicating when the current window resets.
+
+### Handling 429 Responses
+
+When the limit is exceeded, the API returns `429 Too Many Requests` with a `Retry-After` header:
+
+```
+HTTP/1.1 429 Too Many Requests
+Retry-After: 12
+```
+
+Wait the indicated number of seconds before retrying. In client code, implement **exponential backoff with jitter** for robustness against bursts.
+
+</Accordion>
+
+<Accordion title="Error Conventions" icon="triangle-exclamation">
+
+### The Standard Error Envelope
+
+All error responses — regardless of HTTP status code — use the same JSON structure:
+
+```json
+{
+  "error": {
+    "code": "VALIDATION_ERROR",
+    "message": "Request validation failed.",
+    "details": [
+      {
+        "field": "priority",
+        "issue": "Invalid enum value. Expected 'low' | 'medium' | 'high', received 'urgent'."
+      }
+    ]
+  },
+  "meta": {
+    "request_id": "req_7f3b2a1c8d"
+  }
+}
+```
+
+The `request_id` in the `meta` block is critical: include it in any support request or bug report, as it allows the engineering team to locate the exact request in logs.
+
+### Error Codes
+
+| HTTP Status | Code | Meaning |
+|---|---|---|
+| `400` | `VALIDATION_ERROR` | Request body or parameters failed schema validation |
+| `400` | `INVALID_REQUEST` | Request is structurally valid but semantically wrong |
+| `401` | `UNAUTHORIZED` | Missing, expired, or invalid access token |
+| `403` | `FORBIDDEN` | Authenticated but not permitted to access this resource |
+| `404` | `NOT_FOUND` | Resource does not exist (or is not visible to this user) |
+| `409` | `CONFLICT` | Operation conflicts with current resource state |
+| `422` | `UNPROCESSABLE` | Request understood but cannot be fulfilled (business logic rejection) |
+| `429` | `RATE_LIMITED` | Too many requests; see `Retry-After` header |
+| `500` | `INTERNAL_ERROR` | Unexpected server error; report with `request_id` |
+| `503` | `SERVICE_UNAVAILABLE` | Service temporarily degraded; retry with backoff |
+
+### Idempotency
+
+`POST` requests that create resources support an **`Idempotency-Key` header**. If you send the same key twice within 24 hours, the second request returns the result of the first rather than creating a duplicate — useful for safely retrying failed network calls.
+
+```
+Idempotency-Key: idem_a1b2c3d4e5f6
+```
+
+</Accordion>
+
+</AccordionGroup>

@@ -1,0 +1,161 @@
+---
+title: "Changelog: API Updates and Breaking Changes"
+sidebarTitle: "Changelog"
+description: "A record of all notable API changes, new features, deprecations, and breaking changes — organized by version with migration notes where needed."
+---
+
+This changelog documents every notable change to the API across all released versions. Entries are grouped by version and categorised as **Added**, **Changed**, or **Fixed**. Breaking changes and migration notes are called out explicitly.
+
+<Note>
+  This project follows [Semantic Versioning](https://semver.org) (`MAJOR.MINOR.PATCH`). While the API is in the **v0.x** series, the minor version may include breaking changes with migration guidance provided here. Once the API reaches **v1.0.0**, breaking changes will only be introduced in new major versions, and the previous major version will be supported for a minimum of 6 months. Watch the repository to be notified of new releases.
+</Note>
+
+---
+
+## v0.4.0 — 2024-06-01
+
+<Accordion title="What's new in v0.4.0">
+
+### Added
+
+- **Redis response caching** — `GET /items` and `GET /items/:id` responses are now cached in Redis with a configurable TTL (default: 300 seconds). Cache keys are scoped per user, so one user's data is never served to another. The cache is automatically invalidated on any write operation (`POST`, `PUT`, `DELETE`) affecting the relevant resource.
+
+- **`CACHE_TTL_SECONDS` and `CACHE_MAX_KEYS` environment variables** — New configuration options to tune cache behaviour per environment. See the [Configuration reference](/docs/guides/configuration) for details.
+
+- **`GET /health/ready` readiness endpoint** — A new endpoint that returns `200 OK` only when both the PostgreSQL and Redis connections are healthy. Use this as a readiness probe in container orchestrators to prevent traffic from reaching containers that haven't fully initialised.
+
+- **`X-RateLimit-*` response headers** — All responses now include `X-RateLimit-Limit` and `X-RateLimit-Remaining` headers so clients can monitor their rate limit consumption without waiting for a `429` error.
+
+- **`metadata` field on items** — Items now support an optional `metadata` object for arbitrary key-value data (string, number, or boolean values). Metadata keys are merged on `PUT` rather than replaced; pass `null` for a key to delete it.
+
+### Changed
+
+- **Standardised error response envelope** — All error responses now use the consistent `{ error: { code, message, details } }` format. Previously, different endpoints returned ad-hoc error shapes. Clients should update their error handling to read `error.code` for programmatic branching.
+
+  **Before:**
+  ```json
+  { "message": "Email already exists" }
+  ```
+  **After:**
+  ```json
+  {
+    "error": {
+      "code": "CONFLICT",
+      "message": "A user with this email address already exists.",
+      "details": null
+    }
+  }
+  ```
+
+- **`/health` endpoint response schema expanded** — The health response now includes `services.cache` alongside `services.database`, and adds an `uptime` field.
+
+### Fixed
+
+- Fixed a race condition in token refresh where concurrent requests with the same refresh token could both succeed, issuing two valid refresh tokens. Refresh token rotation is now atomic using a Redis lock.
+- Fixed missing `updatedAt` field in `POST /items` response.
+- Fixed `sortBy=name` returning results in an inconsistent order when names were identical (now uses `createdAt` as a stable tiebreaker).
+
+</Accordion>
+
+---
+
+## v0.3.0 — 2024-04-15
+
+<Accordion title="What's new in v0.3.0">
+
+### Added
+
+- **Pagination on `GET /items`** — The list endpoint now returns a paginated response instead of an unbounded array. Use the `page` and `limit` query parameters to navigate pages. The response body now includes a `pagination` object with `total`, `totalPages`, `hasNextPage`, and `hasPrevPage`.
+
+  **Migration note:** Clients consuming `GET /items` must update to read from the `data` array in the response rather than the top-level array. The old flat-array response format is no longer supported.
+
+  **Before:**
+  ```json
+  [{ "id": "...", "name": "..." }]
+  ```
+  **After:**
+  ```json
+  {
+    "data": [{ "id": "...", "name": "..." }],
+    "pagination": { "page": 1, "limit": 20, "total": 42, ... }
+  }
+  ```
+
+- **Filtering on `GET /items`** — Added `status`, `search`, `sortBy`, and `order` query parameters for server-side filtering and sorting. See the [API Reference](/docs/api-reference) for all accepted values.
+
+- **`DELETE /items/:id` endpoint** — Items can now be permanently deleted. Returns `204 No Content` on success.
+
+- **`status` field on items** — Items now have an explicit `status` field (`"active"`, `"archived"`, `"draft"`). Existing items in the database were migrated to `"active"` status.
+
+### Changed
+
+- **`PUT /items/:id` now does partial updates** — Previously, `PUT` replaced the entire item; omitted fields were set to `null`. The endpoint now performs a partial update (equivalent to `PATCH`), only modifying fields present in the request body.
+- **Timestamps are now ISO 8601 strings** — `createdAt` and `updatedAt` were previously Unix timestamps (integers). They are now formatted as ISO 8601 strings (e.g., `"2024-04-15T10:30:00.000Z"`). Update any date-parsing logic accordingly.
+
+### Fixed
+
+- Fixed `GET /items/:id` returning `500` instead of `404` when the item ID was a valid UUID format but did not exist in the database.
+- Fixed validation not rejecting extra/unknown fields in request bodies (unknown fields are now stripped silently by default, configurable via `STRICT_BODY_VALIDATION`).
+
+</Accordion>
+
+---
+
+## v0.2.0 — 2024-03-01
+
+<Accordion title="What's new in v0.2.0">
+
+### Added
+
+- **JWT refresh tokens** — `POST /auth/login` now returns both an `accessToken` (short-lived, 15 minutes) and a `refreshToken` (long-lived, 30 days). A new `POST /auth/refresh` endpoint exchanges a valid refresh token for a new access token without requiring the user's password. Refresh tokens are single-use and rotated on each exchange.
+
+- **`POST /auth/register` endpoint** — Users can now self-register. Previously, user creation required direct database insertion or an admin API call.
+
+- **`expiresIn` field in auth responses** — Login and refresh responses now include `expiresIn` (seconds) so clients can schedule proactive token refresh without decoding the JWT.
+
+- **`name` field on users** — The user object now includes a `name` field set at registration. Existing users default to the local part of their email address.
+
+### Changed
+
+- **Improved error messages for auth failures** — Authentication errors previously returned generic `"Unauthorized"` messages. They now return specific, human-readable messages (e.g., `"Email or password is incorrect."`, `"Your access token has expired. Please refresh."`) while avoiding the enumeration of whether an email exists.
+- **Passwords now require complexity** — Registration enforces a minimum of 8 characters with at least one uppercase letter, one digit, and one special character. This is a **breaking change** for any test automation using simple passwords like `"password123"`.
+- **`Authorization` header is now strictly required** — Previously, some endpoints would fall back to reading a token from a query parameter. This fallback has been removed for security reasons.
+
+### Fixed
+
+- Fixed bcrypt compare returning `false` for valid passwords when the user's email contained uppercase characters (emails are now normalised to lowercase on registration and lookup).
+- Fixed token expiry clock skew: the server now accepts tokens up to 30 seconds past their `exp` claim to account for minor clock drift between services.
+
+</Accordion>
+
+---
+
+## v0.1.0 — 2024-01-15
+
+<Accordion title="What's new in v0.1.0">
+
+### Added
+
+- **Initial public release.**
+
+- **Authentication** — `POST /auth/login` issues a JWT access token (no refresh tokens in this version — see v0.2.0). Token validated on all protected endpoints via `Authorization: Bearer` header.
+
+- **Items CRUD** — Core resource endpoints:
+  - `GET /items` — List all items for the authenticated user (no pagination in this version).
+  - `POST /items` — Create a new item with `name` and optional `description`.
+  - `GET /items/:id` — Retrieve a single item by UUID.
+  - `PUT /items/:id` — Replace an item (full update).
+
+- **`GET /health` endpoint** — Returns process liveness status and the running version number.
+
+- **PostgreSQL persistence via Prisma** — All data persisted to PostgreSQL. Initial schema includes `users` and `items` tables with UUID primary keys, foreign key relationships, and `createdAt`/`updatedAt` timestamps.
+
+- **Input validation** — Request bodies validated with Zod schemas; returns `400 Bad Request` with field-level error messages on validation failure.
+
+- **Structured JSON logging** — All requests logged with method, path, status code, and response time using `pino`.
+
+### Notes
+
+This initial release is intended for internal testing and early feedback only. The API shape is not yet stable and breaking changes should be expected in minor versions until v1.0.0.
+
+</Accordion>

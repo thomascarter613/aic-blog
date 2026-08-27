@@ -1,0 +1,187 @@
+---
+title: "Week 3: CRUD, Testing, and First Performance Issues"
+sidebarTitle: "Week 3"
+description: "Week 3 brought full CRUD endpoints, integration tests, and the first real performance bottleneck — an N+1 query problem that forced an early optimization."
+---
+
+# Week 3: CRUD, Testing, and First Performance Issues
+
+Week three had a bit of everything: the satisfying grind of building out CRUD endpoints, the confidence boost of getting integration tests running against a real database, and then — right when things felt smooth — a load test that surfaced a classic N+1 query problem we had completely missed in code review.
+
+We're glad we found it now.
+
+---
+
+## Goals for the Week
+
+- Implement full CRUD for the `Project` and `Task` resources (create, read, update, delete)
+- Write integration tests that run against an isolated test database
+- Run a basic load test and understand where the bottlenecks are
+- Handle edge cases in update logic that we'd been papering over
+
+---
+
+## What We Built
+
+### CRUD Endpoints
+
+By Wednesday we had full CRUD coverage for both resources:
+
+| Method | Route | Description |
+|--------|-------|-------------|
+| `POST` | `/projects` | Create a new project |
+| `GET` | `/projects` | List all projects for the authenticated user |
+| `GET` | `/projects/:id` | Get a single project with its tasks |
+| `PATCH` | `/projects/:id` | Update project metadata |
+| `DELETE` | `/projects/:id` | Delete a project and cascade-delete its tasks |
+| `POST` | `/projects/:id/tasks` | Create a task under a project |
+| `GET` | `/projects/:id/tasks` | List all tasks for a project |
+| `PATCH` | `/projects/:id/tasks/:taskId` | Update a task |
+| `DELETE` | `/projects/:id/tasks/:taskId` | Delete a task |
+
+Nothing exotic — standard REST conventions throughout.
+
+### Integration Tests
+
+We moved tests to run against a dedicated test PostgreSQL instance (spun up in CI via a service container). Integration tests now cover the full request lifecycle: HTTP request → middleware → handler → database → response. They're slower than unit tests, but they've already caught two bugs that unit tests would have missed.
+
+### The Load Test
+
+We used [k6](https://k6.io) for load testing. The setup was simple: simulate 50 concurrent virtual users hammering `GET /projects` for 60 seconds and measure p95 latency.
+
+The results were not great. At 50 VUs, p95 latency on `GET /projects` climbed above 900ms. We expected slow — we hadn't done any optimization — but not that slow.
+
+Looking at the query logs, the culprit was immediately obvious.
+
+---
+
+## The N+1 Problem
+
+<Warning>
+  **N+1 queries will wreck your API performance at any meaningful scale.** We
+  caught this in week three on a local load test. If we'd found it in production
+  with real traffic, it would have been much less fun to debug.
+</Warning>
+
+The `GET /projects` endpoint listed all projects for a user. The natural implementation fetched the projects first, then — in the serialization layer — fetched the task count for each project. With 20 projects, that was 21 queries: one to get the list, then one `COUNT` query per project.
+
+<CodeGroup>
+```typescript Before: N+1 query
+// ❌ This runs 1 + N queries — one for the project list,
+// then one COUNT query for each project.
+
+async function listProjects(userId: string) {
+  const projects = await prisma.project.findMany({
+    where: { userId },
+    orderBy: { createdAt: "desc" },
+  });
+
+  // This is the N+1 trap — serialization triggering per-row queries
+  const projectsWithCount = await Promise.all(
+    projects.map(async (project) => ({
+      ...project,
+      taskCount: await prisma.task.count({
+        where: { projectId: project.id },
+      }),
+    }))
+  );
+
+  return projectsWithCount;
+}
+```
+
+```typescript After: eager loading with _count
+// ✅ This runs exactly 1 query — Prisma generates a LEFT JOIN
+// and aggregates task counts in the same round trip.
+
+async function listProjects(userId: string) {
+  const projects = await prisma.project.findMany({
+    where: { userId },
+    orderBy: { createdAt: "desc" },
+    include: {
+      _count: {
+        select: { tasks: true },
+      },
+    },
+  });
+
+  return projects.map((project) => ({
+    ...project,
+    taskCount: project._count.tasks,
+  }));
+}
+```
+</CodeGroup>
+
+After the fix, the same load test showed p95 latency drop from **~920ms to ~85ms**. Same hardware, same data, same load. Just one query instead of 21.
+
+We also bumped the Postgres connection pool size from the default of 5 to 20, which helped throughput at higher concurrency.
+
+---
+
+## Blockers
+
+**Load testing setup was confusing.** Getting k6 running in CI with access to the test database took longer than expected. The k6 Docker image doesn't include a Postgres client, so the test script couldn't seed data directly — we had to add a separate seeding step via a Node script before running k6. Awkward but workable.
+
+**Edge case in update logic.** The `PATCH /projects/:id/tasks/:taskId` endpoint had a subtle bug: if you sent an empty object as the request body (no fields to update), Prisma's `update` call would still fire and bump the `updatedAt` timestamp without actually changing anything. That's the kind of thing that corrupts "last modified" feeds silently. We added a guard that returns `400 Bad Request` if the patch body is empty after stripping unknown fields.
+
+```typescript
+// src/handlers/tasks.ts (abbreviated)
+async function updateTask(req: FastifyRequest, reply: FastifyReply) {
+  const updates = pickAllowedFields(req.body, ["title", "description", "status"]);
+
+  if (Object.keys(updates).length === 0) {
+    return reply.status(400).send({
+      error: {
+        code: "EMPTY_UPDATE",
+        message: "Request body must contain at least one updatable field.",
+      },
+    });
+  }
+
+  const task = await prisma.task.update({
+    where: { id: req.params.taskId },
+    data: updates,
+  });
+
+  return reply.status(200).send(task);
+}
+```
+
+---
+
+## Decisions Made
+
+<Accordion title="Decision: Eager loading with Prisma _count and include">
+  Rather than a raw SQL rewrite, we used Prisma's `_count` aggregation and
+  `include` to pull related data in a single query. This keeps the code in the
+  Prisma abstraction layer, which means it stays type-safe and is easier to
+  maintain. If we need more complex aggregations later (sums, averages), we'll
+  drop to `prisma.$queryRaw` for those specific cases.
+</Accordion>
+
+<Accordion title="Decision: Increase connection pool to 20">
+  The default Prisma connection pool limit is derived from the number of CPU
+  cores (roughly `num_cpus * 2 + 1`), which on our CI machine was 5. At 50
+  concurrent VUs, requests were queuing waiting for a free connection. We set
+  `connection_limit=20` in the `DATABASE_URL` and saw immediate improvement. On
+  production, we'll tune this against the actual Postgres `max_connections`
+  setting.
+</Accordion>
+
+---
+
+## Next Steps
+
+Performance is in a much better place, but we have more work to do before this is production-ready:
+
+1. **Caching layer** — repeated `GET` requests for the same projects should not hit the database every time
+2. **Error handling standardization** — right now every handler formats errors slightly differently; we need a consistent envelope
+3. **More complete test coverage** — error paths are still undertested
+
+<Tip>
+  Run a load test earlier than you think you need to. You don't need sophisticated
+  tooling — even a short k6 or Apache Bench run against your local environment
+  will surface query problems that look invisible in unit tests. An N+1 issue
+  with 5 rows in development becomes a catastrophe with 5,000 rows in production.
+</Tip>

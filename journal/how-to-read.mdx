@@ -1,0 +1,157 @@
+---
+title: "How to Read the Engineering Log"
+sidebarTitle: "Format Guide"
+description: "Learn the structure of each journal entry — from weekly goals and progress updates to blockers, decisions, and what's planned for the next sprint."
+---
+
+## Philosophy
+
+This log is built on three principles: **transparency**, **honesty**, and **regularity**.
+
+**Transparency** means the log is public and unredacted. You'll see the reasoning behind decisions as it existed *at the time*, not reconstructed after the fact to look prescient. Diagrams get scrapped. Libraries get swapped. Estimates get missed. All of it goes in.
+
+**Honesty** means progress reports aren't filtered for confidence. A week where nothing shipped is recorded as a week where nothing shipped — not reframed as "foundational exploration." Blockers are named specifically, not glossed over with phrases like "some challenges arose." If the code was a mess, the entry says so.
+
+**Regularity** means the cadence is fixed regardless of how the week went. A short, rough entry published on Friday is more valuable than a polished retrospective published three weeks later. The discipline of writing on schedule, especially on bad weeks, is part of the practice.
+
+The goal is a document that is genuinely useful to someone building something similar — including future us, six months from now, wondering why a particular decision was made.
+
+---
+
+## Entry Structure
+
+Every weekly entry follows the same five-section format. Here's what each section is for and how to read it.
+
+### 1. Goals
+Set at the beginning of the week. These are the intended targets — specific enough to be measurable, but not a formal sprint plan. Reading the Goals section tells you what the week was *supposed* to be about before reality intervened.
+
+### 2. Progress
+What actually got done. This section is linked to concrete outputs wherever possible — pull requests, commits, deployed changes, written docs. If the Goals and Progress sections look very different, the Blockers section explains the gap.
+
+### 3. Blockers
+Problems that slowed or stopped forward motion. Each blocker is described specifically: what it was, when it was discovered, how much time it cost, and how it was resolved (or whether it was deferred). This is often the most useful section for other builders.
+
+### 4. Decisions Made
+Key choices made during the week — architectural, technical, product, or process — with brief rationale recorded at the time of decision. This section is especially important for understanding *why* the project looks the way it does at any given point.
+
+### 5. Next Steps
+What carries forward into the next week. This becomes the seed for the following entry's Goals section, so you can trace continuity across entries.
+
+---
+
+## Sample Entry Skeleton
+
+Each entry is written in this template to maintain consistency across weeks:
+
+<CodeGroup>
+
+```markdown Week N Entry Template
+## Week N — [Theme or Title]
+
+**Dates:** Month Day – Month Day, Year
+
+---
+
+### Goals
+- [ ] Goal one — brief description of intended outcome
+- [ ] Goal two
+- [ ] Goal three (stretch)
+
+---
+
+### Progress
+- **Goal one:** [Done / Partial / Deferred] — what was built or shipped
+- **Goal two:** [Done / Partial / Deferred] — what was built or shipped
+- **Unplanned work:** Anything significant that wasn't in the Goals list
+
+---
+
+### Blockers
+- **[Blocker name]:** What happened, how long it cost, how it was resolved or deferred.
+
+---
+
+### Decisions Made
+- **[Decision]:** What was decided and why. What alternatives were considered.
+
+---
+
+### Next Steps
+- Item one
+- Item two
+- Carried over from this week: [item]
+```
+
+```markdown Filled Example (Week 1)
+## Week 1 — Foundation
+
+**Dates:** Jan 6 – Jan 10, 2025
+
+---
+
+### Goals
+- [x] Choose and scaffold the core tech stack
+- [x] Stand up local dev environment with hot reload
+- [ ] Write first integration test (stretch)
+
+---
+
+### Progress
+- **Stack scaffolded:** Next.js + TypeScript + Tailwind. Chose Prisma for ORM after
+  evaluating Drizzle — see Decisions Made.
+- **Dev environment:** Working with hot reload and local DB seeding.
+- **Integration test:** Deferred to Week 2. Setup took longer than expected.
+
+---
+
+### Blockers
+- **Node version conflict:** Lost ~3 hours to a mismatch between the project's
+  required Node version and the system default. Fixed with `.nvmrc`.
+
+---
+
+### Decisions Made
+- **Prisma over Drizzle:** Drizzle's type inference is impressive but the
+  ecosystem maturity and migration tooling in Prisma was more important for
+  moving fast at this stage. Will revisit if performance becomes a concern.
+
+---
+
+### Next Steps
+- Write first integration test (carried over)
+- Begin core data model implementation
+- Set up CI pipeline
+```
+
+</CodeGroup>
+
+---
+
+## How Entries Connect to the Rest of the Docs
+
+The engineering log doesn't exist in isolation — it's one layer in a three-layer documentation structure:
+
+- **Engineering Log (here):** *When* things happened and *why* decisions were made. The chronological, in-progress record.
+- **Blog Articles:** *What* was built, written after the fact with more context and editorial polish. Blog posts often link back to the relevant log entry as a primary source.
+- **Project Docs:** *How* to use what was built. Reference documentation, guides, and API docs that reflect the current state of the project.
+
+If you read a blog post and want to see the messy reality behind it, find the corresponding week's log entry. If you're reading a log entry and want to understand how a feature *eventually* turned out, look it up in the project docs.
+
+---
+
+<Tip>
+  If you're new to the log, **read the entries in chronological order — Week 1 first.** Many decisions only make sense in the context of earlier constraints, and blockers in later weeks often have roots in choices made in the first week or two. Jumping in at the latest entry is fine for following along, but the full picture requires the full sequence.
+</Tip>
+
+---
+
+## Common Questions
+
+<AccordionGroup>
+  <Accordion title="What if an entry is very short?">
+    Short entries are intentional and honest. If a week produced little forward progress — due to illness, competing priorities, a stubborn blocker, or just a bad week — the entry reflects that rather than padding out to an artificial length. A two-paragraph entry that says "this week didn't go as planned, here's why" is more valuable than a long entry that obscures that reality. Regularity matters more than length.
+  </Accordion>
+  <Accordion title="Can I suggest topics?">
+    Yes — topic suggestions are welcome. If there's a specific decision, tradeoff, or area of the project you'd like to see explored in a future entry, open a GitHub Discussion or reach out directly via the links in the footer. We can't guarantee every suggestion becomes an entry, but recurring questions and themes from readers genuinely do influence what gets prioritized and how deeply it gets covered.
+  </Accordion>
+</AccordionGroup>
