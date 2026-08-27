@@ -1,5 +1,5 @@
 ---
-title: "Week 4: Caching, Error Handling, and API Polish"
+title: "Week 4: Redis Caching, Error Handling, and API Polish"
 sidebarTitle: "Week 4"
 description: "The fourth week: adding Redis caching, building a consistent error-handling layer, polishing the API surface, and preparing for the first external review."
 ---
@@ -147,7 +147,7 @@ We used Fastify's `@fastify/swagger` plugin to generate the OpenAPI 3.1 spec fro
 
 ## Blockers
 
-**Redis connection pooling gotchas.** We initially used `ioredis` without configuring a connection pool, which meant every Lambda cold start (we're targeting a serverless deployment) opened a new connection. Redis's default max connections is generous, but a bursty traffic pattern could exhaust it quickly. We switched to a lazy singleton pattern with `ioredis`'s built-in reconnect logic and added an explicit `maxRetriesPerRequest` limit so connection failures fail fast rather than hang.
+**Redis connection pooling gotchas.** We initially used `ioredis` without configuring a connection pool, which meant every cold start in our deployment environment opened a new connection. Redis's default max connections is generous, but a bursty traffic pattern could exhaust it quickly. We switched to a lazy singleton pattern with `ioredis`'s built-in reconnect logic and added an explicit `maxRetriesPerRequest` limit so connection failures fail fast rather than hang.
 
 **Cache invalidation was harder than expected.** The simple case — invalidate the project list when a project is created or deleted — was fine. The tricky case: invalidating correctly when a *task* is updated. A task change doesn't update the project's `updatedAt` field, but it does change data that appears on the project detail page. We had to make task mutation handlers call `invalidateProjectCache(userId, projectId)` explicitly, which required passing `userId` through more layers of the call stack than we liked.
 
@@ -195,7 +195,7 @@ We used Fastify's `@fastify/swagger` plugin to generate the OpenAPI 3.1 spec fro
 
 The API is in a state we're comfortable showing to people who didn't build it. Here's what's on deck for the coming weeks:
 
-1. **External review** — a colleague from another team is doing a first-pass review of the API surface and docs next week. Fresh eyes will find things we've gone blind to.
+1. **External review** — a colleague is doing a first-pass review of the API surface and docs next week. Fresh eyes will find things we've gone blind to.
 2. **Async jobs** — some operations (email notifications, data exports) shouldn't happen in the request lifecycle. We need a job queue.
 3. **Blog post** — we've been logging this publicly, it's time to write up what we've learned in a form other teams can actually use.
 

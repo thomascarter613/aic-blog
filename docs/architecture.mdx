@@ -1,5 +1,5 @@
 ---
-title: "API Architecture and System Design"
+title: "API Architecture: System Layers and Request Lifecycle"
 sidebarTitle: "Architecture"
 description: "An overview of the system architecture — the layers of the stack, how requests flow through the API, and the key infrastructure components."
 ---
@@ -104,7 +104,7 @@ The matched route handler receives a fully trusted, fully validated request. It 
 
 ### 4. Cache Lookup (GET requests)
 
-Before querying the database, the service layer checks **Redis** for a cached response using a deterministic cache key (e.g., `items:usr_01HXYZ:list:cursor=null:limit=20`). If a cache hit occurs, the response is returned immediately without a database round trip.
+Before querying the database, the service layer checks **Redis** for a cached response. If a cache hit occurs, the response is returned immediately without a database round trip.
 
 Cache TTLs are set conservatively (30–300 seconds depending on resource type). Write operations (`POST`, `PUT`, `PATCH`, `DELETE`) always **invalidate** the relevant cache keys immediately.
 
@@ -122,9 +122,9 @@ The handler wraps the result in the standard response envelope and returns it to
 
 ### PostgreSQL
 
-The primary data store. The schema uses UUIDs for all primary keys and enforces foreign key constraints at the database level. Migrations are managed with Prisma Migrate and applied during the deployment process — never manually.
+The primary data store. The schema uses UUIDs for all primary keys and enforces foreign key constraints at the database level. Schema changes are versioned and applied consistently across environments, ensuring the data layer is always in a known, coherent state.
 
-Connection pooling is handled by **PgBouncer** in transaction mode, which keeps the number of open database connections bounded even under high API concurrency.
+Connection pooling keeps the number of open database connections bounded even under high API concurrency, so throughput scales smoothly without exhausting database resources.
 
 ### Redis
 

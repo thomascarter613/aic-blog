@@ -1,12 +1,12 @@
 ---
-title: "Week 1: Setting Up the Foundation"
+title: "Week 1: Project Scaffolding and Tech Stack Decisions"
 sidebarTitle: "Week 1"
 description: "The first week: bootstrapping the project, choosing the tech stack, setting up CI/CD, and getting the first endpoint live. Goals, wins, and early blockers."
 ---
 
-# Week 1: Setting Up the Foundation
+# Week 1: Project Scaffolding and Tech Stack Decisions
 
-We finally started. After weeks of planning in Notion and debating architecture in Slack threads that went nowhere, we committed to just building the thing. Week one was all about laying the groundwork — picking a stack we could live with, getting the repo into a state that didn't embarrass us, and shipping something, anything, to a real URL.
+We finally started. After weeks of planning documents and debating architecture in async threads that went nowhere, we committed to just building the thing. Week one was all about laying the groundwork — picking a stack we could live with, getting the repo into a state that didn't embarrass us, and shipping something, anything, to a real URL.
 
 Here's how it went.
 
@@ -29,7 +29,7 @@ Simple goals. Turns out even simple goals have hidden complexity.
 
 <Steps>
   <Step title="Monday — Stack Decision">
-    We spent most of Monday in a call hashing out the stack. The short version: we went with **Node.js + TypeScript + PostgreSQL**. The longer version involves a 40-message Slack thread about whether to use Go, which we are not linking here.
+    We spent most of Monday in a call hashing out the stack. The short version: we went with **Node.js + TypeScript + PostgreSQL**. The longer version involves a 40-message async thread about whether to use Go, which we are not linking here.
 
     Key choices:
     - **Runtime:** Node.js 20 (LTS) — the team already knows it well
@@ -71,11 +71,11 @@ Simple goals. Turns out even simple goals have hidden complexity.
   <Step title="Thursday — CI Pipeline">
     We wired up GitHub Actions with a basic pipeline: install dependencies, run the TypeScript compiler, run lint, run tests (there weren't any yet, but the step was there waiting). Pull requests now block merges if the build is red.
 
-    We also added a `CODEOWNERS` file and a PR template. Future us will appreciate the discipline.
+    We also added a code ownership configuration and a PR template. Future us will appreciate the discipline.
   </Step>
 
   <Step title="Friday — Retro and Planning">
-    Wrapped up the week with a short retro. Wrote up blockers (see below), logged decisions in our ADR folder, and drafted the week-2 task list.
+    Wrapped up the week with a short retro. Wrote up blockers (see below), logged decisions in our decision records, and drafted the week-2 task list.
   </Step>
 </Steps>
 
